@@ -26,7 +26,7 @@ namespace Protobot {
         }
 
         public void FormConnection() {
-            if (this == null) return;
+            if (this == null || this is Shaft) return;
             GroupManager.FormConnection(this, Live && holeDetector != null && holeDetector.CanDetect && CanFormConnection
                 ? GetAttachedParts() : null);
         }

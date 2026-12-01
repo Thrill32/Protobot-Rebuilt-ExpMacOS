@@ -146,13 +146,20 @@ namespace Protobot {
                     // Aligned holes can have overlapping world AABBs after
                     // rotating an assembly despite clearance along the shaft.
                     // Only reject them if their axial interiors overlap too.
-                    if (holeBounds.Intersects(otherHoleBounds) && AxialInteriorsOverlap(hole, otherHole))
+                    if (holeBounds.Intersects(otherHoleBounds) && AxialInteriorsOverlap(hole, otherHole) &&
+                        !CanShareShaftInterval(hole, otherHole))
                         return true;
                 }
             }
 
             return false;
         }
+
+        // A collar can sit inside an opening. Track the shaft grip and the surrounding bore
+        // independently so discovery order cannot hide either one.
+        private bool CanShareShaftInterval(HoleCollider first, HoleCollider second) => owner is Shaft { IsHighStrength: true } &&
+            (first.holeType == HoleCollider.HoleType.Clamp && second.holeType == HoleCollider.HoleType.Normal ||
+             second.holeType == HoleCollider.HoleType.Clamp && first.holeType == HoleCollider.HoleType.Normal);
 
         private bool AxialInteriorsOverlap(HoleCollider first, HoleCollider second) {
             var a = AxialInterval(first);

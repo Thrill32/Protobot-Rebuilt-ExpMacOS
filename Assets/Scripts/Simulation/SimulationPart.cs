@@ -46,6 +46,54 @@ namespace Protobot.Simulation {
         public bool IsLinear => kind == DriveKind.Rack;
         public bool CanMesh => kind != DriveKind.Attachment && kind != DriveKind.Sprocket;
 
+        internal HoleCollider ClampBore => kind == DriveKind.Attachment
+            ? GetComponentsInChildren<HoleCollider>().FirstOrDefault(hole => hole.holeType == HoleCollider.HoleType.Clamp && hole.holeData?.part == gameObject)
+            : null;
+
+        internal bool FitsKeyedOpening(HoleCollider clamp, HoleCollider opening) {
+            var frame = opening.transform;
+            float offset = Vector3.Dot(clamp.transform.position - frame.position, frame.forward);
+            float lower = Mathf.Max(-opening.WorldHalfDepth, offset - clamp.WorldHalfDepth);
+            float upper = Mathf.Min(opening.WorldHalfDepth, offset + clamp.WorldHalfDepth);
+            if (upper - lower <= Shaft.SeatTolerance || !TryGetComponent<MeshFilter>(out var filter) ||
+                filter.sharedMesh == null || !filter.sharedMesh.isReadable) return false;
+
+            var extents = opening.holeData.shape.bounds.extents;
+            float width = frame.TransformVector(Vector3.right * extents.x).magnitude + Shaft.SeatTolerance;
+            float height = frame.TransformVector(Vector3.up * extents.y).magnitude + Shaft.SeatTolerance;
+            var vertices = filter.sharedMesh.vertices.Select(vertex => {
+                var relative = filter.transform.TransformPoint(vertex) - frame.position;
+                return new Vector3(Vector3.Dot(relative, frame.right), Vector3.Dot(relative, frame.up), Vector3.Dot(relative, frame.forward));
+            }).ToArray();
+            var triangles = filter.sharedMesh.triangles;
+            // A keyed collar fits between the opening walls at its current roll. Even a small
+            // turn in either direction would cross a wall. Test the material inside both faces.
+            const float testAngle = 5 * Mathf.Deg2Rad;
+            float sin = Mathf.Sin(testAngle), cos = Mathf.Cos(testAngle);
+            bool blocksClockwise = false, blocksCounterclockwise = false;
+            foreach (var vertex in vertices)
+                if (vertex.z >= lower && vertex.z <= upper && !Fits(vertex)) return false;
+            for (int i = 0; i < triangles.Length; i += 3) {
+                var a = vertices[triangles[i]];
+                var b = vertices[triangles[i + 1]];
+                var c = vertices[triangles[i + 2]];
+                if (!EdgeFits(a, b) || !EdgeFits(b, c) || !EdgeFits(c, a)) return false;
+            }
+            return blocksClockwise && blocksCounterclockwise;
+
+            bool Fits(Vector3 vertex) {
+                float x = vertex.x, y = vertex.y;
+                if (Outside(x, y)) return false;
+                blocksClockwise |= Outside(x * cos - y * sin, x * sin + y * cos);
+                blocksCounterclockwise |= Outside(x * cos + y * sin, -x * sin + y * cos);
+                return true;
+            }
+            bool Outside(float x, float y) => Mathf.Abs(x) > width || Mathf.Abs(y) > height;
+            bool EdgeFits(Vector3 a, Vector3 b) => CutFits(a, b, lower) && CutFits(a, b, upper);
+            bool CutFits(Vector3 a, Vector3 b, float face) => (a.z < face) == (b.z < face) ||
+                Fits(Vector3.LerpUnclamped(a, b, (face - a.z) / (b.z - a.z)));
+        }
+
         internal void ReflectLocalGeometry() {
             localCenter = PartReflection.Local(localCenter);
             localAxis = PartReflection.Local(localAxis);

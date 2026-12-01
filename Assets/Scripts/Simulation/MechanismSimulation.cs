@@ -25,6 +25,7 @@ namespace Protobot.Simulation {
             public Shaft shaft;
             public Motor motor;
             public SimulationPart gear;
+            public HoleCollider clamp;
             public Node node;
             public bool Linear => gear != null && gear.IsLinear;
         }
@@ -106,13 +107,34 @@ namespace Protobot.Simulation {
                 var p = new Port { body = body, shaft = body.GetComponent<Shaft>(), motor = body.GetComponent<Motor>(), gear = body.GetComponent<SimulationPart>() };
                 if (p.shaft != null) { p.center = body.transform.position; p.axis = body.transform.forward; }
                 else if (p.motor != null && p.motor.ShaftHole != null) { p.center = p.motor.ShaftHole.transform.position; p.axis = p.motor.ShaftHole.transform.forward; }
-                else if (p.gear != null) { p.center = p.gear.Center; p.axis = p.Linear ? p.gear.Travel : p.gear.Axis; }
+                else if (p.gear != null) {
+                    p.clamp = p.gear.ClampBore;
+                    p.center = p.clamp != null ? p.clamp.transform.position : p.gear.Center;
+                    p.axis = p.clamp != null ? p.clamp.transform.forward : p.Linear ? p.gear.Travel : p.gear.Axis;
+                }
                 else continue;
                 ports.Add(p);
             }
             var shafts = ports.Where(p => p.shaft != null).ToArray();
-            foreach (var shaft in shafts) foreach (var hub in ports.Where(p => p.gear != null && !p.Linear))
-                if (ShaftThrough(shaft, hub.center, hub.axis)) Union(shaft.body, hub.body);
+            var hubs = ports.Where(p => p.gear != null && !p.Linear).ToArray();
+            foreach (var shaft in shafts) {
+                if (!shaft.shaft.IsHighStrength) {
+                    foreach (var hub in hubs)
+                        if ((hub.clamp == null || !hub.clamp.holeData.IsHighStrength()) && ShaftThrough(shaft, hub.center, hub.axis))
+                            Union(shaft.body, hub.body);
+                    continue;
+                }
+                var clamps = shaft.shaft.GetGrippingClamps().ToArray();
+                foreach (var clamp in clamps) {
+                    Union(shaft.body, clamp.holeData.part);
+                    var port = hubs.FirstOrDefault(hub => hub.clamp == clamp);
+                    if (port == null) continue;
+                    port.center = shaft.center;
+                    port.axis = shaft.axis * Mathf.Sign(Vector3.Dot(port.axis, shaft.axis));
+                }
+                foreach (var follower in shaft.shaft.GetKeyedFollowers(clamps)) Union(shaft.body, follower);
+                foreach (var hub in shaft.shaft.GetHighStrengthHubs()) Union(shaft.body, hub.gameObject);
+            }
             var nodes = bodies.GroupBy(Root).ToDictionary(g => g.Key, g => {
                 var node = new Node(); node.bodies.AddRange(g); return node;
             });
@@ -123,11 +145,17 @@ namespace Protobot.Simulation {
                 a.node.edges.Add(new Edge { from = a, to = b, factor = factor });
                 b.node.edges.Add(new Edge { from = b, to = a, factor = 1 / factor });
             }
-            foreach (var motor in ports.Where(p => p.motor != null)) foreach (var shaft in ports.Where(p => p.shaft != null)) {
-                var delta = motor.center - shaft.center;
-                float sign = Vector3.Dot(motor.axis, shaft.axis);
-                if (Mathf.Abs(sign) > .995f && Vector3.ProjectOnPlane(delta, shaft.axis).magnitude < .025f &&
-                    Mathf.Abs(Vector3.Dot(delta, shaft.axis)) <= shaft.shaft.ShaftLength / 2 + .025f) Link(motor, shaft, Math.Sign(sign));
+            var motors = ports.Where(p => p.motor != null).ToArray();
+            foreach (var shaft in shafts) {
+                if (shaft.shaft.IsHighStrength) {
+                    if (shaft.shaft.TryGetSeatedMotor(out var seated) && motors.FirstOrDefault(p => p.motor == seated) is Port motor)
+                        Link(motor, shaft, Math.Sign(Vector3.Dot(motor.axis, shaft.axis)));
+                    continue;
+                }
+                foreach (var standardMotor in motors) {
+                    float sign = Vector3.Dot(standardMotor.axis, shaft.axis);
+                    if (ShaftThrough(shaft, standardMotor.center, standardMotor.axis)) Link(standardMotor, shaft, Math.Sign(sign));
+                }
             }
             var gears = ports.Where(p => p.gear != null && p.gear.CanMesh).ToArray();
             for (int i = 0; i < gears.Length; i++) for (int j = i + 1; j < gears.Length; j++)

@@ -56,6 +56,7 @@ namespace ProtobotEditorTools {
                 await CheckChannelMotorRetention();
                 await CheckShaftRetention();
                 await CheckMotorShaftRetention();
+                await CheckHighStrengthCollarDrive();
                 EditorApplication.Exit(0);
             }
             catch (Exception exception) {
@@ -612,8 +613,11 @@ namespace ProtobotEditorTools {
                         new HashSet<GameObject>(screw.GetComponent<Screw>().GetAttachedParts() ?? new List<GameObject>()).SetEquals(fixedParts.Where(part => part != screw)),
                         "The catalog fixture must detect its socket, collar and wall, with the wall rigidly fastened to the motor.");
                     if (wattage == "5.5W" && strength == "High Strength") {
-                        Disconnected("The 5.5 W motor's standard bore retained a high-strength shaft.");
+                        Members(shaftBody, shaftBody, collar);
+                        Members(collar, shaftBody, collar);
                         Members(motor.gameObject, fixedParts);
+                        Require(!Object.FindFirstObjectByType<SimulationTool>().Begin(motor.gameObject),
+                            "The 5.5 W motor's standard bore drove a high-strength shaft.");
                         continue;
                     }
                     Members(motor.gameObject, all);
@@ -696,6 +700,228 @@ namespace ProtobotEditorTools {
                 Physics.Simulate(.02f);
                 int frame = Time.frameCount;
                 while (Time.frameCount == frame) await Task.Yield();
+            }
+        }
+
+        private static async Task CheckHighStrengthCollarDrive() {
+            var placement = Object.FindFirstObjectByType<Placement>();
+            var cast = Get<MouseCast>(placement.GetComponent<ShaftAxisPlaceDisplacement>(), "mouseCast");
+            var camera = cast.GetComponent<Camera>();
+            var cameraPose = new Pose(camera.transform.position, camera.transform.rotation);
+            var hover = GameObject.Find("Hover Hole Selection Manager").GetComponent<HoverSelector>();
+            var tool = Object.FindFirstObjectByType<SimulationTool>();
+            var builds = Object.FindFirstObjectByType<BuildsManager>();
+            var path = Path.Combine(Path.GetTempPath(), $"protobot-end-collar-{Guid.NewGuid():N}.pbb");
+            var properties = Object.FindFirstObjectByType<AddPropertiesUI>();
+            var selection = Get<SelectionManager>(properties, "selectionManager");
+            var oldSimulation = Physics.simulationMode;
+            var rotation = Quaternion.Euler(19, 34, 12);
+            var axis = rotation * Vector3.forward;
+            var up = rotation * Vector3.up;
+            var right = rotation * Vector3.right;
+            var center = new Vector3(85, 83, 90);
+            try {
+                Physics.simulationMode = SimulationMode.Script;
+                foreach (var (variant, depth) in new[] { ("High Strength", .5f), ("Low Profile HS", .25f) }) {
+                    SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
+                    await StepPhysics();
+                    var initial = PartsManager.GeneratePart("SHFT-High Strength-4", center + axis * .7f, rotation);
+                    var collarCenter = center + axis * 2.06f;
+                    Aim(collarCenter, -right, up);
+                    Require(cast.gameObject == initial, "The collar placement pointer missed the high-strength shaft.");
+                    var collar = Place("CLMP-Clamping-" + variant);
+                    var clamp = NearestHole(collar, collarCenter, HoleCollider.HoleType.Clamp);
+                    Require(Vector3.Distance(clamp.transform.position, collarCenter) < .001f && Mathf.Abs(clamp.holeData.depth - depth) < .001f,
+                        "Catalog placement missed the variant's authored clamp bore: " + variant);
+                    Object.Destroy(initial);
+                    await StepPhysics();
+
+                    var motor = PartsManager.GeneratePart("MOTR-11W", center - axis * 2, rotation).GetComponent<Motor>();
+                    var socket = motor.ShaftHole;
+                    motor.transform.rotation = Quaternion.FromToRotation(socket.transform.forward, axis) * motor.transform.rotation;
+                    motor.transform.position += center - motor.GetShaftDisplacement(4, true).translation.Position;
+                    Aim(socket.transform.position, axis, up);
+                    var shaft = Place("SHFT-High Strength-4").GetComponent<Shaft>();
+                    Require(Vector3.Distance(shaft.transform.position, center) < .001f, "Catalog shaft placement missed the 11 W motor seat.");
+                    await StepPhysics();
+                    Require(clamp.IsOccupiedBy(shaft.holeDetector) && socket.IsOccupiedBy(shaft.holeDetector),
+                        "The motor socket and partially engaged collar must both detect the shaft.");
+                    Debug.Log($"High-strength end collar {variant}: bore center is .060 inch beyond the tip, with {depth * .5f - .06f:F3} inch of engagement.");
+                    var wall = PartsManager.GeneratePart("BRNG-High Strength", collarCenter, rotation);
+                    var wallBore = NearestHole(wall, collarCenter, HoleCollider.HoleType.Normal);
+                    wall.transform.position += collarCenter - wallBore.transform.position - axis * ((depth + wallBore.holeData.depth) * .5f);
+                    var stationary = new[] { motor.gameObject, wall };
+                    await StepPhysics();
+                    Require(wallBore.IsOccupiedBy(shaft.holeDetector), "The flush bearing must detect the shaft.");
+                    CheckRotation(shaft.gameObject, shaft, new[] { shaft.gameObject, collar }, stationary);
+                    CheckRotation(motor.gameObject, shaft, new[] { shaft.gameObject, collar }, stationary);
+                    Members(shaft.gameObject, shaft.gameObject, collar);
+                    Members(collar, shaft.gameObject, collar);
+                    Require(!motor.gameObject.TryGetGroup(out List<GameObject> _) && !wall.TryGetGroup(out List<GameObject> _),
+                        "An unfastened wall and the socket retained the shaft.");
+
+                    var motorPose = motor.transform.position;
+                    motor.transform.position -= axis * .025f;
+                    Require(!tool.Begin(motor.gameObject), "A motor socket short of its shaft seat transmitted torque.");
+                    motor.transform.position = motorPose;
+
+                    var collarPose = collar.transform.position;
+                    collar.transform.position += right * .012f;
+                    CheckRotation(shaft.gameObject, shaft, new[] { shaft.gameObject }, stationary.Append(collar).ToArray());
+                    Require(!shaft.gameObject.TryGetGroup(out List<GameObject> _) && !collar.TryGetGroup(out List<GameObject> _),
+                        "A radially misaligned collar gripped the shaft.");
+                    collar.transform.position = collarPose + axis * (depth * .5f - .06f);
+                    CheckRotation(shaft.gameObject, shaft, new[] { shaft.gameObject }, stationary.Append(collar).ToArray());
+                    collar.transform.position = collarPose;
+                    await StepPhysics();
+
+                    StateSystem.instance.ResetStates();
+                    selection.SetCurrent(new ObjectSelection { gameObject = collar, individual = true }, true, true);
+                    Invoke(properties, "ObserveSelection");
+                    var other = variant == "High Strength" ? "Low Profile HS" : "High Strength";
+                    properties.UpdateParam2(other);
+                    var replacement = selection.current.gameObject;
+                    Require(replacement != collar && replacement.GetComponent<SavedObject>().id == "CLMP-Clamping-" + other,
+                        "The collar variant was not replaced through the property editor.");
+                    Members(shaft.gameObject, shaft.gameObject, replacement);
+                    Members(replacement, shaft.gameObject, replacement);
+                    CheckRotation(motor.gameObject, shaft, new[] { shaft.gameObject, replacement }, stationary);
+                    StateSystem.instance.Undo();
+                    Members(collar, shaft.gameObject, collar);
+
+                    var moving = new[] { shaft.gameObject, collar };
+                    await CheckRoundCollarInOpening(shaft, clamp, moving, stationary);
+                    if (variant == "High Strength") {
+                        var thread = NearestHole(collar, collarCenter, HoleCollider.HoleType.Threaded);
+                        var boltAxis = thread.transform.forward;
+                        var face = thread.transform.position + boltAxis * (thread.holeData.depth * .5f);
+                        var plate = PartsManager.GeneratePart("PLTE-3-3", face, Quaternion.LookRotation(boltAxis, axis));
+                        var plateBore = NearestHole(plate, face);
+                        plate.transform.rotation = Quaternion.FromToRotation(plateBore.transform.forward, boltAxis) * plate.transform.rotation;
+                        plate.transform.position += face + boltAxis * (plateBore.holeData.depth * .5f) - plateBore.transform.position;
+                        var screw = PartsManager.GeneratePart("SCRW-1/2in", face + boltAxis * plateBore.holeData.depth,
+                            Quaternion.LookRotation(boltAxis, axis));
+                        await StepPhysics();
+                        Require(screw.GetComponent<Screw>().GetAttachedParts()?.ToHashSet().SetEquals(new[] { plate, collar }) == true,
+                            "The catalog follower plate must be fastened to the collar's threaded bore.");
+                        moving = moving.Append(plate).Append(screw).ToArray();
+                        Members(plate, moving);
+                        Members(shaft.gameObject, moving);
+                        CheckRotation(collar, shaft, moving, stationary);
+                        CheckRotation(motor.gameObject, shaft, moving, stationary);
+                    }
+
+                    var movingIds = moving.Select(part => part.GetComponent<SavedObject>().ConnectionId).ToHashSet();
+                    builds.buildPath = path;
+                    Require(await (Task<bool>)Invoke(builds, "SaveAsync", false) && await builds.OpenPathAsync(path),
+                        "The end-mounted collar build could not be saved and reopened.");
+                    await StepPhysics();
+                    var loaded = PartsManager.FindLoadedObjects();
+                    moving = loaded.Where(part => movingIds.Contains(part.GetComponent<SavedObject>().ConnectionId)).ToArray();
+                    var loadedShaft = moving.Single(part => part.TryGetComponent<Shaft>(out _)).GetComponent<Shaft>();
+                    var loadedMotor = loaded.Single(part => part.TryGetComponent<Motor>(out _));
+                    Require(moving.Length == movingIds.Count && loaded.Count == moving.Length + stationary.Length, "Reopen lost an assembly member.");
+                    foreach (var member in moving) Members(member, moving);
+                    CheckRotation(loadedMotor, loadedShaft, moving, loaded.Except(moving).ToArray());
+                }
+                Debug.Log("High-strength end collars passed: both catalog depths, shaft and motor drive, flush bearing, offset and zero grip, variant replacement, bolted follower, undo and file reopen.");
+            }
+            finally {
+                tool.Cancel();
+                placement.CancelPlacement();
+                camera.transform.SetPositionAndRotation(cameraPose.position, cameraPose.rotation);
+                Physics.simulationMode = oldSimulation;
+                if (File.Exists(path)) File.Delete(path);
+            }
+
+            void Aim(Vector3 point, Vector3 normal, Vector3 screenUp) {
+                camera.transform.SetPositionAndRotation(point + normal * .8f, Quaternion.LookRotation(-normal, screenUp));
+                InputSystem.Update();
+                InputState.Change(Mouse.current.position, (Vector2)camera.WorldToScreenPoint(point));
+                Physics.SyncTransforms();
+                hover.Update();
+            }
+            GameObject Place(string id) {
+                var type = PartsManager.GetPartType(id);
+                var generator = type.GetComponent<PartGenerator>();
+                PartParameterEditing.Load(generator, id);
+                var before = PartsManager.FindLoadedObjects();
+                placement.StartPlacing(new PartPlacementData(generator, type, placement.transform));
+                Invoke(placement, "UpdatePosition");
+                Invoke(placement, "Place");
+                placement.CancelPlacement();
+                return PartsManager.FindLoadedObjects().Single(part => !before.Contains(part));
+            }
+            async Task CheckRoundCollarInOpening(Shaft shaft, HoleCollider clamp, GameObject[] moving, GameObject[] stationary) {
+                var mesh = clamp.holeData.part.GetComponent<MeshFilter>();
+                var square = HoleShapes.instance.GetShapeMesh("square");
+                var depth = clamp.holeData.depth;
+                var frame = clamp.transform;
+                var points = mesh.sharedMesh.vertices.Select(vertex => {
+                    var offset = mesh.transform.TransformPoint(vertex) - frame.position;
+                    return new Vector2(Vector3.Dot(offset, frame.right), Vector3.Dot(offset, frame.up));
+                }).ToArray();
+                var halfSize = new Vector2(points.Max(point => Mathf.Abs(point.x)), points.Max(point => Mathf.Abs(point.y)));
+                var openingBody = new GameObject("Rectangular opening fixture");
+                openingBody.AddComponent<SavedObject>().id = "ValidationOpening";
+                openingBody.transform.SetPositionAndRotation(frame.position, frame.rotation);
+                var marker = new GameObject("Opening", typeof(MeshCollider));
+                marker.layer = HoleCollider.HOLE_COLLISIONS_LAYER;
+                marker.transform.SetParent(openingBody.transform, false);
+                marker.GetComponent<MeshCollider>().sharedMesh = square;
+                var walls = Enumerable.Range(0, 4).Select(_ => GameObject.CreatePrimitive(PrimitiveType.Cube)).ToArray();
+                foreach (var wall in walls) wall.transform.SetParent(openingBody.transform, false);
+                SizeOpening(halfSize);
+                var opening = marker.AddComponent<HoleCollider>();
+                await StepPhysics();
+                Require(opening.IsOccupiedBy(shaft.holeDetector) && clamp.IsOccupiedBy(shaft.holeDetector),
+                    "A nested opening hid a shaft detector attachment.");
+                // The nearly round collar fits closely at both faces but can still turn in the opening.
+                CheckFreeOpening();
+
+                // Keep the same axial overlap and leave angular clearance all the way around.
+                SizeOpening(halfSize + Vector2.one * .12f);
+                CheckFreeOpening();
+                Object.Destroy(openingBody);
+                await StepPhysics();
+
+                void CheckFreeOpening() {
+                    Require(!openingBody.TryGetGroup(out List<GameObject> _), "An opening with rotational clearance joined the shaft group.");
+                    Members(shaft.gameObject, moving);
+                    CheckRotation(shaft.gameObject, shaft, moving, stationary.Append(openingBody).ToArray());
+                }
+                void SizeOpening(Vector2 size) {
+                    const float thickness = .10f;
+                    marker.transform.localScale = new Vector3(size.x / square.bounds.extents.x, size.y / square.bounds.extents.y, depth);
+                    for (int i = 0; i < 4; i++) {
+                        float side = i % 2 == 0 ? -1 : 1;
+                        var wall = walls[i].transform;
+                        wall.localPosition = i < 2 ? new Vector3(side * (size.x + thickness * .5f), 0, 0) :
+                            new Vector3(0, side * (size.y + thickness * .5f), 0);
+                        wall.localScale = i < 2 ? new Vector3(thickness, 2 * (size.y + thickness), depth) : new Vector3(2 * size.x, thickness, depth);
+                    }
+                }
+            }
+            void CheckRotation(GameObject driver, Shaft shaft, GameObject[] moving, params GameObject[] stationary) {
+                var poses = moving.Concat(stationary).ToDictionary(part => part, part => new Pose(part.transform.position, part.transform.rotation));
+                Require(tool.Begin(driver), "Tool 5 could not start the high-strength drivetrain from " + driver.name);
+                var centerline = shaft.transform.position;
+                var direction = shaft.transform.forward;
+                var track = tool.Current.tracks.Single(t => t.body == shaft.gameObject);
+                var turn = Quaternion.AngleAxis(90 * Mathf.Sign(Vector3.Dot(track.axis, direction) * (float)track.ratio), direction);
+                tool.Seek(1);
+                foreach (var part in moving) {
+                    var start = poses[part];
+                    Require(Quaternion.Angle(turn * start.rotation, part.transform.rotation) < .03f &&
+                        Vector3.Distance(centerline + turn * (start.position - centerline), part.transform.position) < .001f,
+                        "Tool 5 did not carry the end-mounted collar or its follower about the shaft axis: " + part.name);
+                }
+                foreach (var part in stationary) {
+                    var start = poses[part];
+                    Require(!tool.Current.tracks.Any(t => t.body == part) && Quaternion.Angle(start.rotation, part.transform.rotation) < .03f &&
+                        Vector3.Distance(start.position, part.transform.position) < .001f, "Tool 5 moved a stationary body: " + part.name);
+                }
+                tool.Cancel();
             }
         }
 
@@ -858,10 +1084,10 @@ namespace ProtobotEditorTools {
             var sprocket = Mount("SPKT-Normal-24T", center);
             shaftMembers.Add(sprocket); Detect(); shaft.GetComponent<Shaft>().FormConnection();
             collarA = Edit(collarA, 0, "Clamping", shaftMembers, true);
-            collarA = Edit(collarA, 1, "High Strength", shaftMembers, true);
-            collarB = Edit(collarB, 1, "High Strength", shaftMembers, true);
-            sprocket = Edit(sprocket, 0, "High Strength", shaftMembers, true);
-            shaft = Edit(shaft, 0, "High Strength", shaftMembers, false);
+            collarA = Edit(collarA, 1, "High Strength", shaftMembers, true, groupedAfter: false);
+            collarB = Edit(collarB, 1, "High Strength", shaftMembers, true, groupedBefore: false, groupedAfter: false);
+            sprocket = Edit(sprocket, 0, "High Strength", shaftMembers, true, groupedBefore: false, groupedAfter: false);
+            shaft = Edit(shaft, 0, "High Strength", shaftMembers, false, groupedBefore: false);
             shaft = Edit(shaft, 1, "8", shaftMembers, false);
             ShrinkOutOfReach(shaft, "1", shaftMembers);
 
@@ -924,7 +1150,8 @@ namespace ProtobotEditorTools {
                 StateSystem.curIndex = 0;
             }
             GameObject EditedPart() => manager.current is HoleSelection hole ? hole.holeData.part : manager.current.gameObject;
-            GameObject Edit(GameObject original, int parameter, string value, List<GameObject> members, bool hole) {
+            GameObject Edit(GameObject original, int parameter, string value, List<GameObject> members, bool hole,
+                bool groupedBefore = true, bool groupedAfter = true) {
                 Select(original, hole);
                 var anchor = (manager.current as HoleSelection)?.holeData.position;
                 int index = members.IndexOf(original);
@@ -932,7 +1159,7 @@ namespace ProtobotEditorTools {
                 var edited = EditedPart(); objects.Add(edited);
                 Require(edited != original && original.IsDeleted(), "Part was not regenerated: " + original.name);
                 members[index] = edited;
-                Members(edited, members.ToArray());
+                Membership(edited, groupedAfter);
                 Require(!original.TryGetGroup(out List<GameObject> _), "Regeneration kept deleted geometry in a group.");
                 if (anchor.HasValue) Require(manager.current.individual &&
                     Vector3.Distance(((HoleSelection)manager.current).holeData.position, anchor.Value) < .001f,
@@ -940,12 +1167,18 @@ namespace ProtobotEditorTools {
                 else Require(Vector3.Distance(edited.transform.position, original.transform.position) < .001f,
                     "Regeneration moved the fastener: " + original.name);
                 StateSystem.instance.Undo();
-                members[index] = original; Members(original, members.ToArray());
+                members[index] = original; Membership(original, groupedBefore);
                 Require(EditedPart() == original, "Undo lost the regenerated part's selection.");
                 StateSystem.instance.Redo();
-                members[index] = edited; Members(edited, members.ToArray());
+                members[index] = edited; Membership(edited, groupedAfter);
                 Require(EditedPart() == edited, "Redo lost the regenerated part's selection.");
                 return edited;
+
+                void Membership(GameObject part, bool grouped) {
+                    if (grouped) Members(part, members.ToArray());
+                    else Require(members.All(member => !member.TryGetGroup(out List<GameObject> _)),
+                        "A shaft group survived replacement with incompatible collar bores.");
+                }
             }
             void ShrinkOutOfReach(GameObject fastener, string length, List<GameObject> members) {
                 Select(fastener, false);
