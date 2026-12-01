@@ -58,12 +58,10 @@ namespace Protobot {
         // Recreate the part through its normal generator, so holes, colliders,
         // detectors, part-list metadata and its saved ID all match its new shape.
         public static GameObject Replace(GameObject original, PartGenerator generator,
-            Vector3? holeAnchor = null, Vector3? localHole = null, string plateState = null) {
+            Vector3? holeAnchor = null, Vector3? localHole = null, string replacementState = null) {
             var saved = original.GetComponent<SavedObject>();
-            var state = plateState ?? saved.state;
-            var replacement = generator is PlatePartGenerator plate
-                ? plate.Generate(original.transform.position, original.transform.rotation, state)
-                : generator.Generate(original.transform.position, original.transform.rotation);
+            var state = replacementState ?? saved.state;
+            var replacement = generator.GenerateWithState(original.transform.position, original.transform.rotation, state);
             if (replacement == null) return null;
             replacement.GetComponent<SavedObject>().SetMirrored(saved.Mirrored);
             if (holeAnchor.HasValue && localHole.HasValue) {

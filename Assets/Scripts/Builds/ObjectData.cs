@@ -27,7 +27,7 @@ namespace Protobot.Builds {
             if (data.GetPos() != GetPos()) return false;
             if (data.GetRot() != GetRot()) return false;
             if (data.partId != partId) return false;
-            if (partId?.StartsWith("PLTE-", StringComparison.Ordinal) == true && (data.states ?? "") != (states ?? "")) return false;
+            if (StructuralClearance.StateChanged(partId, states, data.states)) return false;
             if (data.mirrored != mirrored) return false;
             // Unity's inline JSON serializer can expand a null class into empty fields.
             if (IsCustomModel && (customModel == null || !customModel.SameAs(data.customModel))) return false;

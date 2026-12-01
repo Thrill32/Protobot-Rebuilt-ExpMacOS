@@ -618,8 +618,12 @@ namespace Protobot {
             _ = instance.ChangeParts(new[] { write }, dependencies: dependencies);
         }
 
-        internal static void SetPlateClearance(GameObject body, string state) {
+        internal static void SetStructuralClearance(GameObject body, string state) {
             if (!IsShared || !CanEdit || HasReservation) return;
+            if (state.Length > 4096) {
+                InteractionFeedback.Notify("This part has reached the shared-room limit for clearance edits.");
+                return;
+            }
             var id = body.GetComponent<SavedObject>().ConnectionId;
             var part = WireJson.Clone(instance.committed.parts.First(p => p.id == id));
             part.state = state;

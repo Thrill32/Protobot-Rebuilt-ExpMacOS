@@ -8,7 +8,6 @@ using UnityEngine.Rendering;
 namespace Protobot {
     public class PlatePartGenerator : PartGenerator {
         private const string ClearancePrefix = "hs-clearance:";
-        private const float ClearanceDiameter = .375f;
         [SerializeField] private GameObject plateTemplate;
         [SerializeField] private HoleCollider plateHole;
         
@@ -110,14 +109,7 @@ namespace Protobot {
                     var rot = plateHole.transform.rotation;
 
                     var hole = Instantiate(plateHole, pos, rot, obj.transform);
-                    if (clearances.Contains(HoleKey(pos))) {
-                        var round = HoleShapes.instance.GetShapeMesh("circle");
-                        var size = Vector2.one * ClearanceDiameter;
-                        hole.transform.localScale = new Vector3(size.x, size.y, hole.transform.localScale.z);
-                        hole.GetComponent<MeshCollider>().sharedMesh = round;
-                        hole.holeData.shape = round;
-                        hole.holeData.size = size;
-                    }
+                    if (clearances.Contains(HoleKey(pos))) hole.SetRoundBore(StructuralClearance.Diameter, hole.holeData.depth);
                 }
             }
         }
@@ -153,7 +145,7 @@ namespace Protobot {
             for (int i = 0; i < sides; i++) {
                 float angle = i * (2 * Mathf.PI / sides);
                 var ray = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
-                var inner = ray * (ClearanceDiameter * .5f);
+                var inner = ray * (StructuralClearance.Diameter * .5f);
                 var outer = ray * (.25f / Mathf.Max(Mathf.Abs(ray.x), Mathf.Abs(ray.y)));
                 float z = thickness * .5f;
                 profile[i] = new Vector3(inner.x, inner.y, -z);

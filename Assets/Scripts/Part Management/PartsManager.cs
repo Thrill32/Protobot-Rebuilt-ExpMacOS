@@ -41,7 +41,7 @@ namespace Protobot {
             try {
                 gen.param1.value = first;
                 gen.param2.value = second;
-                return gen is PlatePartGenerator plate ? plate.Generate(pos, rot, state) : gen.Generate(pos, rot);
+                return gen.GenerateWithState(pos, rot, state);
             }
             finally {
                 gen.param1.value = previousParam1;

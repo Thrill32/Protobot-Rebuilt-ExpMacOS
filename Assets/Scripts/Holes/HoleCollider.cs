@@ -62,6 +62,15 @@ namespace Protobot {
             RemoveDeletedDetectors();
         }
 
+        internal void SetRoundBore(float diameter, float depth) {
+            var circle = HoleShapes.instance.GetShapeMesh("circle");
+            transform.localScale = new Vector3(diameter, diameter, depth);
+            GetComponent<MeshCollider>().sharedMesh = circle;
+            holeData.shape = circle;
+            holeData.size = Vector2.one * diameter;
+            holeData.depth = depth;
+        }
+
         public void RemoveDeletedDetectors() {
             var deleteList = detectors.Where(detector => detector == null || !detector.CanDetect).ToList();
 

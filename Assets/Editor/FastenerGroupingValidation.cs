@@ -59,6 +59,7 @@ namespace ProtobotEditorTools {
                 await CheckMotorShaftRetention();
                 await CheckHighStrengthCollarDrive();
                 await CheckPlateClearance();
+                await CheckStructuralClearances();
                 EditorApplication.Exit(0);
             }
             catch (Exception exception) {
@@ -1054,6 +1055,111 @@ namespace ProtobotEditorTools {
                 Object.Destroy(marker);
                 Physics.simulationMode = oldSimulation;
                 if (File.Exists(path)) File.Delete(path);
+            }
+        }
+
+        private static async Task CheckStructuralClearances() {
+            var oldSimulation = Physics.simulationMode;
+            var builds = Object.FindFirstObjectByType<BuildsManager>();
+            var properties = Object.FindFirstObjectByType<AddPropertiesUI>();
+            var selection = Get<SelectionManager>(properties, "selectionManager");
+            var drill = Object.FindObjectsByType<Button>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+                .Single(button => button.name == "Drill HS Shaft Clearance Button");
+            var tryAdd = typeof(PartGenerator).Assembly.GetType("Protobot.StructuralClearance").GetMethod("TryAdd", BindingFlags.Static | BindingFlags.NonPublic);
+            var path = Path.Combine(Path.GetTempPath(), $"protobot-structural-clearance-{Guid.NewGuid():N}.pbb");
+            var marker = new GameObject("Structural clearance selection", typeof(MeshFilter), typeof(HoleFace));
+            try {
+                Physics.simulationMode = SimulationMode.Script;
+                SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
+                await StepPhysics();
+                StateSystem.instance.ResetStates();
+                var checks = new List<(string part, string shaft, Vector3 point, Vector3 neighbour)>();
+                var catalogIds = new[] { "CCHL-1x5-5", "UCHL-2x2-5", "ANGL-1x1-5", "ANGL-2x2-5", "ANGL-3x3-5",
+                    "RAIL-Rail-24", "RAILS-2x25", "BSPT", "GSET-45 Degree-Plate" };
+                for (int i = 0; i < catalogIds.Length; i++) {
+                    var id = catalogIds[i];
+                    var stock = PartsManager.GeneratePart(id, new Vector3(i * 25, 7, 9), Quaternion.Euler(17, 32, 11));
+                    if (id == "ANGL-2x2-5") Invoke(stock.GetComponent<SavedObject>(), "SetMirrored", true);
+                    var holes = stock.GetComponentsInChildren<HoleCollider>();
+                    bool paired = id == "UCHL-2x2-5";
+                    var selected = holes.OrderBy(hole => Mathf.Abs(hole.transform.localPosition.x))
+                        .FirstOrDefault(hole => CanDrill(hole) && (!paired || Opposite(hole) != null));
+                    Require(selected != null, "No eligible virtual clearance on " + id);
+                    var point = selected.transform.position;
+                    var normal = selected.transform.forward;
+                    var opposite = paired ? Opposite(selected) : null;
+                    var farPoint = opposite != null ? opposite.transform.position : Vector3.zero;
+                    var neighbour = holes.Where(hole => hole != selected && Mathf.Abs(Vector3.Dot(hole.transform.forward, normal)) > .999f && Hits(stock, hole, .14f, 1f))
+                        .OrderBy(hole => (hole.transform.position - point).sqrMagnitude).First();
+                    var neighbourPoint = neighbour.transform.position;
+                    var shaft = PartsManager.GeneratePart("SHFT-High Strength-4", point, selected.transform.rotation).GetComponent<Shaft>();
+                    await StepPhysics();
+                    Require(!selected.IsOccupiedBy(shaft.holeDetector) && Hits(stock, selected, .14f, 1f), "The stock bore already had clearance on " + id);
+                    var edited = Drill(selected);
+                    Require(edited != stock && edited.GetComponent<SavedObject>().id == id &&
+                        edited.GetComponentsInChildren<HoleCollider>().Length == holes.Length, "The Edit command did not retain the catalog part and all bores on " + id);
+                    CheckOpening(edited, shaft, point, neighbourPoint);
+                    Require(Drill(NearestHole(edited, point)) == edited, "A repeated edit replaced an already enlarged hole on " + id);
+                    StateSystem.instance.Undo();
+                    Require(stock.activeInHierarchy && !edited.activeInHierarchy && !selected.IsOccupiedBy(shaft.holeDetector), "Undo retained the widened bore on " + id);
+                    StateSystem.instance.Redo();
+                    CheckOpening(edited, shaft, point, neighbourPoint);
+                    checks.Add((PartId(edited), PartId(shaft.gameObject), point, neighbourPoint));
+
+                    if (paired) {
+                        var far = NearestHole(edited, farPoint);
+                        Require(!far.IsOccupiedBy(shaft.holeDetector) && Hits(edited, far, .14f, 1f), "Editing one U-channel wall altered its opposite bore.");
+                        var both = Drill(far);
+                        var openFar = NearestHole(both, farPoint);
+                        Require(openFar.IsOccupiedBy(shaft.holeDetector) && !Hits(both, openFar, .168f, 1f), "The two U-channel walls did not independently accept the shaft.");
+                        CheckOpening(both, shaft, point, neighbourPoint);
+                        var copied = BuildTransfer.FromClipboard(BuildTransfer.ToClipboard(SceneBuild.ToBuildData(new[] { both })));
+                        Require(copied.parts.Single().states == both.GetComponent<SavedObject>().state, "Clipboard lost the two U-channel clearance edits.");
+                        checks.Add((PartId(both), PartId(shaft.gameObject), farPoint, neighbourPoint));
+                    }
+
+                    HoleCollider Opposite(HoleCollider bore) => holes.FirstOrDefault(other => other != bore &&
+                        Mathf.Abs(Vector3.Dot(other.transform.forward, bore.transform.forward)) > .999f &&
+                        Vector3.ProjectOnPlane(other.transform.position - bore.transform.position, bore.transform.forward).sqrMagnitude < .00001f && CanDrill(other));
+                }
+
+                var gusset = PartsManager.GeneratePart("GSET-Pack-Angle", Vector3.one * 50, Quaternion.identity);
+                var edge = gusset.GetComponentsInChildren<HoleCollider>().First();
+                Require(!CanDrill(edge) && Drill(edge) == gusset, "A clearance cut through the edge of a narrow gusset.");
+                builds.buildPath = path;
+                Require(await (Task<bool>)Invoke(builds, "SaveAsync", false) && await builds.OpenPathAsync(path), "Could not reopen the structural clearances.");
+                await StepPhysics();
+                var loaded = PartsManager.FindLoadedObjects().ToDictionary(PartId);
+                foreach (var (part, shaft, point, neighbour) in checks)
+                    CheckOpening(loaded[part], loaded[shaft].GetComponent<Shaft>(), point, neighbour);
+                Require(loaded.Values.Single(body => body.GetComponent<SavedObject>().id == "ANGL-2x2-5").GetComponent<SavedObject>().Mirrored,
+                    "The edited mirrored angle lost its handedness on reopen.");
+                Debug.Log("Structural clearances passed: C and U channels, angles, rails, base plate and gusset, actual circular cut on both faces, intact neighboring hole and rim, shaft occupancy, edge rejection, mirror, undo/redo and file reopen.");
+            }
+            finally {
+                selection.ClearCurrent(false, true, true);
+                Object.Destroy(marker);
+                Physics.simulationMode = oldSimulation;
+                if (File.Exists(path)) File.Delete(path);
+            }
+
+            bool CanDrill(HoleCollider hole) => (bool)tryAdd.Invoke(null, new object[] { hole.holeData, null });
+            static string PartId(GameObject body) => body.GetComponent<SavedObject>().ConnectionId;
+            static bool Hits(GameObject body, HoleCollider hole, float radius, float side) => body.GetComponent<MeshCollider>()
+                .Raycast(new Ray(hole.transform.position + radius * hole.transform.right + side * .12f * hole.transform.forward,
+                    -side * hole.transform.forward), out _, .24f);
+            void CheckOpening(GameObject body, Shaft shaft, Vector3 point, Vector3 neighbour) {
+                var opened = NearestHole(body, point);
+                Require(opened.IsOccupiedBy(shaft.holeDetector) && Mathf.Abs(opened.holeData.size.x - .375f) < .001f &&
+                    !Hits(body, opened, .168f, 1f) && !Hits(body, opened, .168f, -1f) &&
+                    Hits(body, opened, .193f, 1f) && Hits(body, opened, .193f, -1f) &&
+                    Hits(body, NearestHole(body, neighbour), .14f, 1f), "The clearance mesh or shaft detector disagrees on " + body.GetComponent<SavedObject>().id);
+            }
+            GameObject Drill(HoleCollider hole) {
+                selection.SetCurrent(new HoleSelection { gameObject = marker, holeFace = marker.GetComponent<HoleFace>(),
+                    holeData = hole.holeData, faceDirection = hole.transform.forward, individual = true }, true, true);
+                drill.onClick.Invoke();
+                return ((HoleSelection)selection.current).holeData.part;
             }
         }
 

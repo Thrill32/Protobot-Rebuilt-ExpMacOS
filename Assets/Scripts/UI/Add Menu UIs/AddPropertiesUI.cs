@@ -173,19 +173,19 @@ namespace Protobot.UI {
         public void DrillHighStrengthClearance() {
             if (placement.placing || KeyboardTransformTool.IsCapturingInput || ConnectTool.IsCapturingPoints) return;
             if (selectionManager.current is not HoleSelection selected ||
-                !PlatePartGenerator.TryAddHighStrengthClearance(selected.holeData, out var state)) {
-                InteractionFeedback.Notify("Select an undrilled plate hole for HS shaft clearance.");
+                !StructuralClearance.TryAdd(selected.holeData, out var state)) {
+                InteractionFeedback.Notify("Select a mounting hole on a supported part with a flat rim around it.");
                 return;
             }
             var original = selected.holeData.part;
             if (!original.activeInHierarchy || original.IsDeleted()) return;
             Protobot.Simulation.SimulationTool.ExitForEdit();
             if (CollaborationSession.IsShared) {
-                CollaborationSession.SetPlateClearance(original, state);
+                CollaborationSession.SetStructuralClearance(original, state);
                 return;
             }
             if (!ConfigureFrom(original)) return;
-            var replacement = PartParameterEditing.Replace(original, generator, plateState: state);
+            var replacement = PartParameterEditing.Replace(original, generator, replacementState: state);
             if (replacement == null) return;
             RecordReplacement(original, replacement, selected);
             InteractionFeedback.Notify("Added a 0.375-inch HS shaft clearance hole.");

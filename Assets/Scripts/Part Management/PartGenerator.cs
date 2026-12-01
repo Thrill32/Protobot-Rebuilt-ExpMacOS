@@ -65,6 +65,14 @@ namespace Protobot {
         public abstract Mesh GetMesh();
         public abstract GameObject Generate(Vector3 position, Quaternion rotation);
 
+        internal GameObject GenerateWithState(Vector3 position, Quaternion rotation, string state) {
+            if (this is PlatePartGenerator plate) return plate.Generate(position, rotation, state);
+            var body = Generate(position, rotation);
+            if (body != null && state != null) body.GetComponent<SavedObject>().state = state;
+            StructuralClearance.Apply(body, state);
+            return body;
+        }
+
         public virtual bool FlipPlacement => TryGetPartData(out var data) && data != null && data.flipPlacement;
 
         public virtual bool TryGetPartData(out PartData partData) {
