@@ -22,7 +22,7 @@ internal static partial class Program {
         var seed = Fixture(); var asset = LargeAsset(); byte[] bytes = GeometryTransfer.Encode(asset);
         Check(LocalJson.Encode(asset, bytes.Length).SequenceEqual(bytes), "exact local serialization byte limit accepts unchanged geometry");
         Reject(() => LocalJson.Encode(asset, bytes.Length - 1), "local-serialization-limit");
-        Check(bytes.Length > WireJson.MaxMessageBytes && bytes.Length <= GeometryTransfer.MaxAssetBytes, "representative geometry exceeds old inline and wire limits within the transfer quota");
+        Check(bytes.Length > WireJson.MaxMessageBytes && bytes.Length <= GeometryTransfer.DefaultBytes, "representative geometry exceeds old inline and wire limits within the transfer quota");
         Reject(() => WireJson.Decode<GeometryAsset>(bytes), "message-too-large");
         var room = new Room(seed); var owner = room.Join(new JoinRequest { catalogHash = seed.catalog.hash, name = "Asset owner", ownerCredential = seed.ownerCredential });
         var viewer = room.Join(new JoinRequest { catalogHash = seed.catalog.hash, name = "Viewer", viewer = true });
@@ -53,19 +53,20 @@ internal static partial class Program {
         // Encoded-byte quotas, independent of the asset-count cap.
         var byteQuota = new Room(seed); var byteOwner = byteQuota.Join(new JoinRequest { catalogHash = seed.catalog.hash, name = "Byte quota" });
         long total = 0; int retainedCount = 0;
-        int unusedCount = (GeometryTransfer.MaxUnusedBytes - 1) / bytes.Length;
+        int unusedCount = (GeometryTransfer.DefaultBytes / 2 - 1) / bytes.Length;
+        var unusedLimit = new GeometryLimits { modelBytes = GeometryTransfer.DefaultBytes / 2 };
         for (int i = 0; i < unusedCount; i++) {
             var unused = new GeometryAsset { name = "Large unused " + i, vertices = asset.vertices, triangles = asset.triangles }; unused.hash = DocumentModel.GeometryHash(unused);
             var encoded = GeometryTransfer.Encode(unused); byteQuota.PutAsset(byteOwner.token, unused.hash, encoded); total += encoded.Length;
         }
         var noSpace = new GeometryAsset { name = "Large overflow", vertices = asset.vertices, triangles = asset.triangles }; noSpace.hash = DocumentModel.GeometryHash(noSpace);
-        Reject(() => byteQuota.PutAsset(byteOwner.token, noSpace.hash, GeometryTransfer.Encode(noSpace)),
-            GeometryTransfer.MaxUnusedBytes >= GeometryTransfer.MaxRoomBytes ? "asset-room-quota" : "asset-unused-quota");
+        Reject(() => new GeometryUsage { retainedBytes = total, unusedBytes = total }.RequireUpload(unusedLimit,
+            bytes.Length, GeometryTransfer.MaterializedBytes(asset)), "asset-unused-quota");
         foreach (var unused in Enumerable.Range(0, unusedCount).Select(i => { var a = new GeometryAsset { name = "Large unused " + i, vertices = asset.vertices, triangles = asset.triangles }; a.hash = DocumentModel.GeometryHash(a); return a; })) {
             Check(byteQuota.Commit(byteOwner.token, Tx(byteQuota.Snapshot, "AddParts", new[] { Custom("quota-" + retainedCount++, unused) }, sequence: retainedCount,
                 assets: new[] { GeometryTransfer.Reference(unused) })).accepted, "referencing a durable upload releases unused-upload capacity");
         }
-        while (total + bytes.Length < GeometryTransfer.MaxRoomBytes) {
+        while (total + bytes.Length < GeometryTransfer.DefaultBytes) {
             var retained = new GeometryAsset { name = "Retained " + retainedCount, vertices = asset.vertices, triangles = asset.triangles }; retained.hash = DocumentModel.GeometryHash(retained);
             var encoded = GeometryTransfer.Encode(retained); byteQuota.PutAsset(byteOwner.token, retained.hash, encoded); total += encoded.Length;
             Check(byteQuota.Commit(byteOwner.token, Tx(byteQuota.Snapshot, "AddParts", new[] { Custom("quota-" + retainedCount++, retained) }, sequence: retainedCount,
@@ -132,7 +133,7 @@ internal static partial class Program {
             Check((await Put(readerIdentity.token, asset.hash, bytes)).Contains("viewer-read-only"), "HTTP viewer uploads are refused");
             Check((await Put("invalid", asset.hash, bytes)).Contains("invalid-session"), "HTTP asset transfer requires membership");
             var rawEditor = server.Room.Join(new JoinRequest { catalogHash = seed.catalog.hash, name = "Size probe" });
-            Check((await Put(rawEditor.token, asset.hash, new byte[GeometryTransfer.MaxAssetBytes + 1])).Contains("asset-byte-limit"), "HTTP asset body limit is enforced independently of ordinary message limits");
+            Check((await Put(rawEditor.token, asset.hash, new byte[GeometryTransfer.DefaultBytes + 1])).Contains("asset-byte-limit"), "HTTP asset body limit is enforced independently of ordinary message limits");
             server.Room.Leave(rawEditor.token);
             await using var proxy = new LoopbackProxy(server.Url) { DropNextAssetUploadResponse = true }; await proxy.StartAsync();
             using var throughProxy = new CollaborationClient(proxy.Url, "team", seed.catalog, CollaborationTransport.LongPolling); await throughProxy.JoinAsync("Retry writer");

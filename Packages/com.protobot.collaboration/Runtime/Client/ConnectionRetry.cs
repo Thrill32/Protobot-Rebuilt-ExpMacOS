@@ -34,14 +34,22 @@ namespace Protobot.Collaboration {
         public static CollaborationException Rejection(HttpResponseMessage response, byte[] bytes) {
             NetworkPolicy.CheckProxyResponse(response);
             string code = null;
-            try { code = WireFailure.Code(WireJson.Decode<WireError>(bytes)?.error); } catch { }
+            GeometryLimitDetail detail = null;
+            try {
+                var error = WireJson.Decode<WireError>(bytes);
+                code = WireFailure.Code(error?.error);
+                if ((code == "asset-byte-limit" || code == "asset-room-quota" || code == "asset-unused-quota" ||
+                    code == "asset-materialization-quota" || code == "asset-scene-quota") && error.geometryDetail?.IsValid == true)
+                    detail = error.geometryDetail;
+            }
+            catch { }
             if (bytes.Length == 0 && response.Headers.TryGetValues("X-Protobot-Rejection", out var headers)) {
                 var values = headers.Take(2).ToArray();
                 if (values.Length == 1 && values[0].Length <= 80) code = WireFailure.Code(values[0]);
             }
             code = code ?? "http-" + (int)response.StatusCode;
             if (((int)response.StatusCode == 401 || (int)response.StatusCode == 403) && Busy(code)) code = "http-" + (int)response.StatusCode;
-            return new CollaborationException(code, CooldownMilliseconds(code, RetryHint(response)), (int)response.StatusCode);
+            return new CollaborationException(code, CooldownMilliseconds(code, RetryHint(response)), (int)response.StatusCode) { GeometryDetail = detail };
         }
         public static string WaitingText(ConnectionProgress progress) =>
             "Waiting " + (progress.RetryAfterMilliseconds / 1000.0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) +

@@ -5,23 +5,72 @@ using System.Threading;
 using System.Runtime.Serialization.Json;
 
 namespace Protobot.Collaboration {
-    // Asset JSON and hydrated local files have independent bounds. Ordinary messages stay at 4 MiB.
+    [Serializable] public sealed class GeometryLimits {
+        public int version = GeometryTransfer.LimitsVersion;
+        public int modelBytes = GeometryTransfer.DefaultBytes;
+        public int roomBytes = GeometryTransfer.DefaultBytes;
+        public int DecodedBytes => GeometryTransfer.MaxMaterializedBytes;
+        public int LiveInstanceBytes => GeometryTransfer.MaxSceneGeometryBytes;
+        public int UnusedBytes => modelBytes;
+        public int UnusedAssets => GeometryTransfer.MaxUnusedAssets;
+        public bool AllowsPreviousClient => modelBytes <= GeometryTransfer.PreviousMaxBytes && roomBytes <= GeometryTransfer.PreviousMaxBytes;
+
+        public bool IsValid => version == GeometryTransfer.LimitsVersion && modelBytes > 0 && modelBytes <= roomBytes && roomBytes <= GeometryTransfer.MaxRoomBytes;
+
+        public void RequireModel(long size, long retained = 0) =>
+            GeometryTransfer.RequireCapacity("asset-byte-limit", size, 0, modelBytes, Math.Max(0, roomBytes - retained));
+        public void RequireRetained(long addition, long retained = 0) =>
+            GeometryTransfer.RequireCapacity("asset-room-quota", addition, retained, roomBytes, Math.Max(0, roomBytes - retained));
+    }
+
+    [Serializable] public sealed class GeometryUsage {
+        public long retainedBytes, decodedBytes, unusedBytes;
+        public int assets, unusedAssets;
+
+        public void RequireUpload(GeometryLimits limits, long encoded, long decoded) {
+            limits.RequireModel(encoded, retainedBytes);
+            limits.RequireRetained(encoded, retainedBytes);
+            long remaining = limits.roomBytes - retainedBytes;
+            GeometryTransfer.RequireCapacity("asset-materialization-quota", decoded, decodedBytes, limits.DecodedBytes, remaining);
+            DocumentModel.Require(assets < DocumentModel.MaxAssets, "asset-room-quota");
+            GeometryTransfer.RequireCapacity("asset-unused-quota", encoded, unusedBytes, limits.UnusedBytes, remaining);
+            DocumentModel.Require(unusedAssets < limits.UnusedAssets, "asset-unused-quota");
+        }
+    }
+
+    // Geometry and hydrated local files have independent bounds. Ordinary messages stay at 4 MiB.
     public static class GeometryTransfer {
-        public const int LimitsVersion = 1;
-        public const int LegacyMaxAssetBytes = 8 * 1024 * 1024;
-        public const int MaxAssetBytes = 64 * 1024 * 1024;
-        public const int MaxRoomBytes = 64 * 1024 * 1024;
-        public const int MaxSceneGeometryBytes = 128 * 1024 * 1024;
-        public const int MaxMaterializedBytes = 128 * 1024 * 1024;
-        // A first upload must fit before its referencing transaction is accepted.
-        public const int MaxUnusedBytes = MaxAssetBytes;
+        public const int MiB = 1024 * 1024;
+        public const int LimitsVersion = 2;
+        public const int PreviousLimitsVersion = 1;
+        public const int LegacyMaxAssetBytes = 8 * MiB;
+        public const int PreviousMaxBytes = 64 * MiB;
+        public const int DefaultBytes = 128 * MiB;
+        public const int MaxAssetBytes = 256 * MiB;
+        public const int MaxRoomBytes = 256 * MiB;
+        public const int MaxSceneGeometryBytes = 128 * MiB;
+        public const int MaxMaterializedBytes = 128 * MiB;
         public const int MaxUnusedAssets = 16;
         public const int BufferBytes = 64 * 1024;
-        public static int ServerAssetLimit(Capabilities capabilities) {
-            if (capabilities.geometryLimitsVersion == 0) return LegacyMaxAssetBytes;
-            DocumentModel.Require(capabilities.geometryLimitsVersion == LimitsVersion &&
-                capabilities.geometryAssetBytes > 0 && capabilities.geometryAssetBytes <= MaxAssetBytes, "geometry-limits-unsupported");
-            return capabilities.geometryAssetBytes;
+
+        public static GeometryLimits ServerLimits(Capabilities capabilities) {
+            if (capabilities.geometryLimits != null) {
+                DocumentModel.Require(capabilities.geometryLimits.IsValid, "geometry-limits-unsupported");
+                return capabilities.geometryLimits;
+            }
+            if (capabilities.geometryLimitsVersion == 0)
+                return new GeometryLimits { modelBytes = LegacyMaxAssetBytes, roomBytes = PreviousMaxBytes };
+            DocumentModel.Require(capabilities.geometryLimitsVersion == PreviousLimitsVersion &&
+                capabilities.geometryAssetBytes > 0 && capabilities.geometryAssetBytes <= PreviousMaxBytes, "geometry-limits-unsupported");
+            return new GeometryLimits { modelBytes = capabilities.geometryAssetBytes, roomBytes = PreviousMaxBytes };
+        }
+        public static int ServerAssetLimit(Capabilities capabilities) => ServerLimits(capabilities).modelBytes;
+
+        public static void RequireCapacity(string code, long addition, long used, long limit, long? remainingRoom = null) {
+            if (addition <= limit - used) return;
+            throw new CollaborationException(code) { GeometryDetail = new GeometryLimitDetail {
+                addition = addition, used = used, limit = limit, remainingRoomBytes = remainingRoom
+            } };
         }
         public static bool HasAppearance(Document document) => DocumentModel.Assets(document).Any(asset => asset?.appearance != null);
         public static void RequireAppearanceSupport(bool hasAppearance, int version) {
@@ -50,31 +99,49 @@ namespace Protobot.Collaboration {
                 assets = (assets ?? Array.Empty<GeometryAsset>()).Select(Reference).ToArray() };
             return copy;
         }
-        public static byte[] Encode(GeometryAsset asset) => Encode(asset, MaxAssetBytes);
-        public static byte[] Encode(GeometryAsset asset, int maximum) {
-            DocumentModel.ValidateAsset(asset, maximum);
+        private static GeometryAsset Canonical(GeometryAsset asset) {
+            DocumentModel.ValidateAssetContent(asset);
             // The established geometry hash uses IEEE float coordinates. Store exactly those values.
-            var canonical = new GeometryAsset { hash = asset.hash, name = asset.name, vertices = asset.vertices.Select(v => v == 0 ? 0.0 : (double)(float)v).ToArray(), triangles = asset.triangles, appearance = asset.appearance };
-            return LocalJson.Encode(canonical, maximum);
+            return new GeometryAsset { hash = asset.hash, name = asset.name,
+                vertices = asset.vertices.Select(v => v == 0 ? 0.0 : (double)(float)v).ToArray(), triangles = asset.triangles, appearance = asset.appearance };
         }
-        public static GeometryAsset Decode(byte[] bytes) {
+        public static long EncodedSize(GeometryAsset asset, CancellationToken cancellation = default) =>
+            LocalJson.Measure(Canonical(asset), cancellation);
+        public static byte[] Encode(GeometryAsset asset) => Encode(asset, MaxAssetBytes);
+        public static byte[] Encode(GeometryAsset asset, int maximum, CancellationToken cancellation = default) {
+            DocumentModel.Require(maximum > 0 && maximum <= MaxAssetBytes, "asset-byte-limit");
+            return LocalJson.Encode(Canonical(asset), maximum, cancellation);
+        }
+        public static GeometryAsset Decode(byte[] bytes) => Decode(bytes == null ? default : new ArraySegment<byte>(bytes));
+        public static GeometryAsset Decode(ArraySegment<byte> bytes) {
             var asset = LocalJson.Decode<GeometryAsset>(bytes, MaxAssetBytes);
-            DocumentModel.ValidateAsset(asset); return asset;
+            DocumentModel.ValidateAssetContent(asset); return asset;
         }
-        // Count each live instance, even when its source asset is deduplicated. This also bounds accepted build-file expansion.
-        public static void RequireSceneBudget(Document document, Func<string, long> arrayBytes, long additionalBytes = 0) => DocumentModel.Require(
-            document.parts.Where(p => p.catalogId == "CUSTOM").Sum(p => arrayBytes(p.assetHash)) + additionalBytes <= MaxSceneGeometryBytes, "asset-scene-quota");
-        public static void RequireHydrated(Document document) {
-            DocumentModel.Require(DocumentModel.Assets(document).Sum(MaterializedBytes) <= MaxMaterializedBytes, "asset-materialization-quota");
-            DocumentModel.Require(DocumentModel.Assets(document).All(HasGeometry), "missing-asset");
-            var assets = DocumentModel.Assets(document).ToDictionary(a => a.hash);
-            RequireSceneBudget(document, hash => MaterializedBytes(assets[hash]));
-            DocumentModel.Require(DocumentModel.Assets(document).Sum(a => (long)Encode(a).Length) <= MaxRoomBytes, "asset-room-quota");
+        // Count every live instance, including copies that share one encoded asset.
+        public static void RequireSceneBudget(Document document, Func<string, long> arrayBytes, long additionalBytes = 0) =>
+            RequireCapacity("asset-scene-quota", additionalBytes,
+                document.parts.Where(p => p.catalogId == "CUSTOM").Sum(p => arrayBytes(p.assetHash)), MaxSceneGeometryBytes);
+        public static void RequireHydrated(Document document, GeometryLimits limits = null) {
+            limits ??= new GeometryLimits { modelBytes = MaxAssetBytes, roomBytes = MaxRoomBytes };
+            var assets = DocumentModel.Assets(document);
+            DocumentModel.Require(assets.All(HasGeometry), "missing-asset");
+            RequireCapacity("asset-materialization-quota", assets.Sum(MaterializedBytes), 0, limits.DecodedBytes);
+            var byHash = assets.ToDictionary(a => a.hash);
+            RequireSceneBudget(document, hash => MaterializedBytes(byHash[hash]));
+            long retained = 0;
+            foreach (var asset in assets) {
+                long size = EncodedSize(asset);
+                limits.RequireModel(size, retained);
+                limits.RequireRetained(size, retained);
+                retained += size;
+            }
         }
     }
+
     public static class LocalJson {
-        // 64 MiB asset budget + ordinary metadata/catalog overhead. Never used for event decoding.
-        public const int MaxBytes = GeometryTransfer.MaxRoomBytes + 8 * 1024 * 1024;
+        // Maximum room asset budget + ordinary metadata/catalog overhead. Never used for event decoding.
+        public const int MetadataBytes = 8 * GeometryTransfer.MiB;
+        public const int MaxBytes = GeometryTransfer.MaxRoomBytes + MetadataBytes;
         public static byte[] Encode<T>(T value, int maximum = MaxBytes, CancellationToken cancellation = default) {
             cancellation.ThrowIfCancellationRequested();
             using (var stream = new LimitedStream(maximum, cancellation)) {
@@ -84,12 +151,36 @@ namespace Protobot.Collaboration {
                 catch (Exception) when (stream.Exceeded) { throw new CollaborationException("local-serialization-limit"); }
             }
         }
-        public static T Decode<T>(byte[] bytes, int maximum = MaxBytes) {
-            DocumentModel.Require(bytes != null && bytes.Length <= maximum, "local-serialization-limit");
-            using (var stream = new MemoryStream(bytes)) return (T)Serializer<T>().ReadObject(stream);
+        public static T Decode<T>(byte[] bytes, int maximum = MaxBytes) =>
+            Decode<T>(bytes == null ? default : new ArraySegment<byte>(bytes), maximum);
+        internal static T Decode<T>(ArraySegment<byte> bytes, int maximum) {
+            DocumentModel.Require(bytes.Array != null && bytes.Count <= maximum, "local-serialization-limit");
+            using (var stream = new MemoryStream(bytes.Array, bytes.Offset, bytes.Count)) return (T)Serializer<T>().ReadObject(stream);
         }
         public static T Clone<T>(T value) => Decode<T>(Encode(value));
         private static DataContractJsonSerializer Serializer<T>() => new DataContractJsonSerializer(typeof(T), new DataContractJsonSerializerSettings { MaxItemsInObjectGraph = int.MaxValue });
+        internal static long Measure<T>(T value, CancellationToken cancellation) {
+            using (var stream = new CountingStream(cancellation)) {
+                Serializer<T>().WriteObject(stream, value);
+                return stream.Length;
+            }
+        }
+        private sealed class CountingStream : Stream {
+            private readonly CancellationToken cancellation;
+            private long length;
+            public CountingStream(CancellationToken cancellation) { this.cancellation = cancellation; }
+            public override bool CanRead => false;
+            public override bool CanSeek => false;
+            public override bool CanWrite => true;
+            public override long Length => length;
+            public override long Position { get => length; set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) { cancellation.ThrowIfCancellationRequested(); length += count; }
+            public override void WriteByte(byte value) { cancellation.ThrowIfCancellationRequested(); length++; }
+        }
         private sealed class LimitedStream : MemoryStream {
             private readonly int maximum;
             private readonly CancellationToken cancellation;

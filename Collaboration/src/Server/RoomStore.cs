@@ -18,6 +18,7 @@ namespace Protobot.Collaboration.Server {
         [System.Runtime.Serialization.OptionalField] public long retiredHistoryBytes;
         [System.Runtime.Serialization.OptionalField] public RoomReplacementReceipt[] replacements;
         [System.Runtime.Serialization.OptionalField] public bool allowEditorProjectReplacement;
+        [System.Runtime.Serialization.OptionalField] public GeometryLimits geometryLimits;
     }
     [Serializable] internal class StoredMember {
         public Participant participant;
@@ -44,6 +45,7 @@ namespace Protobot.Collaboration.Server {
         public List<AcceptedEdit> events;
         public Dictionary<string, LoadedMember> members;
         public long historyBytes;
+        public readonly Dictionary<string, (string name, long arrayBytes)> assetMetadata = new(StringComparer.Ordinal);
         public Dictionary<string, byte[]> assets = new Dictionary<string, byte[]>(StringComparer.Ordinal);
     }
 
@@ -84,7 +86,7 @@ namespace Protobot.Collaboration.Server {
                     DocumentModel.Require(Convert.ToInt64(Scalar("PRAGMA synchronous;")) == 2, "durable-sync-unavailable");
                 }
                 if (!isNew) {
-                    DocumentModel.Require(Convert.ToInt64(Scalar("PRAGMA user_version;")) is 1 or 2 or 3 or 4, "room-storage-version-mismatch");
+                    DocumentModel.Require(Convert.ToInt64(Scalar("PRAGMA user_version;")) is 1 or 2 or 3 or 4 or 5, "room-storage-version-mismatch");
                     DocumentModel.Require(Convert.ToString(Scalar("PRAGMA quick_check;")) == "ok", "room-storage-corrupt");
                 }
             }
@@ -127,7 +129,9 @@ namespace Protobot.Collaboration.Server {
             DocumentModel.Require(Query("PRAGMA foreign_key_check", r => 1).Count == 0, "room-storage-corrupt");
             var info = Query("SELECT data FROM info WHERE id=1", r => Decode<StoredRoomInfo>(r, 0)).Single();
             int storageVersion = StorageVersion;
-            int baseStorageVersion = storageVersion == 4 ? (info.schema == 2 ? 3 : 2) : storageVersion;
+            DocumentModel.Require(storageVersion == 5 ? info.geometryLimits?.IsValid == true : info.geometryLimits == null, "room-storage-corrupt");
+            var limits = info.geometryLimits ?? new GeometryLimits();
+            int baseStorageVersion = storageVersion >= 4 ? (info.schema == 2 ? 3 : 2) : storageVersion;
             DocumentModel.Require(info.schema == (baseStorageVersion == 3 ? 2 : 1) && DocumentModel.ValidId(info.room) && DocumentModel.ValidId(info.generation) &&
                 info.salt?.Length == 32 && info.passwordHash?.Length == 32 && info.catalog?.protocol == 1, "room-storage-corrupt");
             ValidateReplacements(info, baseStorageVersion);
@@ -191,14 +195,15 @@ namespace Protobot.Collaboration.Server {
             if (storageVersion >= 2) {
                 DocumentModel.Require(document.schema == 2 && info.migrationRevision >= 0 && info.migrationRevision <= document.revision, "room-storage-corrupt");
                 RequireCount("assets", DocumentModel.MaxAssets);
-                DocumentModel.Require(Convert.ToInt64(Scalar("SELECT COALESCE(SUM(length(data)),0) FROM assets")) <= GeometryTransfer.MaxRoomBytes, "asset-room-quota");
+                DocumentModel.Require(Convert.ToInt64(Scalar("SELECT COALESCE(SUM(length(data)),0) FROM assets")) <= limits.roomBytes, "asset-room-quota");
                 foreach (var item in Query("SELECT hash,data FROM assets", r => {
-                    DocumentModel.Require(r.GetBytes(1, 0, null, 0, 0) <= GeometryTransfer.MaxAssetBytes, "asset-byte-limit");
+                    DocumentModel.Require(r.GetBytes(1, 0, null, 0, 0) <= limits.modelBytes, "asset-byte-limit");
                     return (hash: r.GetString(0), bytes: (byte[])r.GetValue(1));
                 })) {
                     var asset = GeometryTransfer.Decode(item.bytes);
-                    DocumentModel.Require(asset.appearance == null || storageVersion == 4, "room-storage-version-mismatch");
+                    DocumentModel.Require(asset.appearance == null || storageVersion >= 4, "room-storage-version-mismatch");
                     DocumentModel.Require(item.hash == asset.hash, "asset-hash-mismatch"); archive.assets.Add(item.hash, item.bytes);
+                    archive.assetMetadata.Add(item.hash, (asset.name, GeometryTransfer.MaterializedBytes(asset)));
                 }
                 ValidateStoredAssets(archive);
             }

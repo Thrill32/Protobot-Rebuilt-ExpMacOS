@@ -59,7 +59,7 @@ The registry ownership lock refuses changes while a server is running. Existing 
 | Room password | Admit a new editor/viewer; blank permits password-free joining of an existing room |
 | Participant access / resume credential | Existing room-scoped membership and personal history; no creation or server authority |
 
-All creation paths retain the eight-room process limit, including unavailable registrations, one creation permit, 72 MiB input/30-second upload deadline, atomic directory publication, existing geometry/process budgets, request admission and per-room limits. Open mode makes these bounded slots self-service; it adds no hosted accounts, billing, public relay, room directory, identity quota or abuse-prevention service. Operate the listener on an appropriate network. HTTPS/platform name validation and the existing private outbound proxy policy apply unchanged.
+All creation paths retain the eight-room process limit, including unavailable registrations, one creation permit, 136 MiB input/30-second upload deadline, atomic directory publication, existing geometry/process budgets, request admission and per-room limits. Open mode makes these bounded slots self-service; it adds no hosted accounts, billing, public relay, room directory, identity quota or abuse-prevention service. Operate the listener on an appropriate network. HTTPS/platform name validation and the existing private outbound proxy policy apply unchanged.
 
 ## Create inside Protobot
 
@@ -96,4 +96,4 @@ Validation entry points: `RoomCreationChecks.cs --room-creation-only`, the full 
 
 ## Larger custom-model compatibility
 
-For 64 MiB encoded custom models, update the helper and every player. Capability `geometryLimitsVersion: 1` / `geometryAssetBytes: 67108864` is checked before admission; an older player is refused rather than allowed into a room it cannot hydrate. A new player connected to an older helper retains that server's 8 MiB limit. Total encoded room geometry remains 64 MiB and decoded/live-instance budgets remain 128 MiB. No ownership, authentication or storage format changes are required. Existing rooms/catalogs can remain intact; preserve a stopped backup before retaining larger assets because an older helper cannot read them. See [large-model support](LARGE_MODELS.md).
+Servers default to 128 MiB per encoded custom model and 128 MiB retained per room. Use the stopped-server `room-limits` command with the protected server admin file to inspect or override one room’s policy. Updated players negotiate the effective limits before admission. [Commands, compatibility and Raspberry Pi memory costs](LARGE_MODELS.md).

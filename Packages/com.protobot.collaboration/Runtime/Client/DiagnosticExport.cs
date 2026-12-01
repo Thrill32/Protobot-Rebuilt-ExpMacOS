@@ -15,6 +15,7 @@ namespace Protobot.Collaboration {
     // Logical content costs, not managed/native/GPU memory measurements.
     [Serializable] public sealed class RoomUsage {
         public ResourceMetric participants, memberships, requests, eventStreams, transfers;
+        [System.Runtime.Serialization.OptionalField] public ResourceMetric largestModelBytes;
         public ResourceMetric assets, retainedGeometryBytes, decodedArrayBytes, liveInstanceArrayBytes;
         public ResourceMetric unusedUploads, unusedUploadBytes, parts, chains, historyBytes, receipts, journalEvents;
         public long historyEntries;

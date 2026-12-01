@@ -72,14 +72,13 @@ namespace Protobot.Collaboration {
             DocumentModel.Require(RoomReplacement.SameTarget(current, target), "replacement-target-changed");
             bool appearance = GeometryTransfer.HasAppearance(content.document);
             bool mirrored = content.document?.parts?.Any(part => part?.mirrored == true) == true;
-            if (appearance || mirrored) {
-                var caps = await ConnectionRetry.GetAsync<Capabilities>(http, Origin + "/rooms/" + target.room + "/capabilities", cancellation).ConfigureAwait(false);
-                GeometryTransfer.RequireAppearanceSupport(appearance, caps.customAppearanceVersion);
-                DocumentModel.Require(!mirrored || caps.mirrorVersion == CollaborationProtocol.MirrorVersion, "mirror-server-required");
-            }
+            var caps = await ConnectionRetry.GetAsync<Capabilities>(http, Origin + "/rooms/" + target.room + "/capabilities", cancellation).ConfigureAwait(false);
+            GeometryTransfer.RequireAppearanceSupport(appearance, caps.customAppearanceVersion);
+            DocumentModel.Require(!mirrored || caps.mirrorVersion == CollaborationProtocol.MirrorVersion, "mirror-server-required");
+            var limits = GeometryTransfer.ServerLimits(caps);
             var request = new RoomReplacementRequest { expected = WireJson.Clone(target), content = content };
-            var body = await Task.Run(() => { content.Validate(); DocumentModel.Require(content.catalog.hash == target.catalogHash, "catalog-mismatch");
-                return LocalJson.Encode(request, cancellation: cancellation); }, cancellation).ConfigureAwait(false);
+            var body = await Task.Run(() => { content.Validate(limits); DocumentModel.Require(content.catalog.hash == target.catalogHash, "catalog-mismatch");
+                return LocalJson.Encode(request, limits.roomBytes + LocalJson.MetadataBytes, cancellation); }, cancellation).ConfigureAwait(false);
             var attempt = new RoomReplacementAttempt { origin = Origin, operationId = request.operationId, target = WireJson.Clone(target),
                 contentHash = DocumentModel.Hash(GeometryTransfer.References(content.document)) };
             cancellation.ThrowIfCancellationRequested();

@@ -100,8 +100,11 @@ namespace Protobot.Collaboration {
             DocumentModel.Require(string.IsNullOrEmpty(credential) || DocumentModel.ValidAssetHash(credential), "invalid-creation-credential");
             DocumentModel.Require(!administrator || DocumentModel.ValidAssetHash(credential), "server-admin-required");
             string owner; using (var random = RandomNumberGenerator.Create()) { var bytes = new byte[32]; random.GetBytes(bytes); owner = DocumentModel.Hex(bytes); }
-            var seed = content.CreateRoom(room, password, owner, allowEditorProjectReplacement);
-            var body = await Task.Run(() => LocalJson.Encode(seed), cancellation).ConfigureAwait(false);
+            var limits = GeometryTransfer.ServerLimits(caps);
+            var (seed, body) = await Task.Run(() => {
+                var candidate = content.CreateRoom(room, password, owner, allowEditorProjectReplacement, limits);
+                return (candidate, LocalJson.Encode(candidate, limits.roomBytes + LocalJson.MetadataBytes, cancellation));
+            }, cancellation).ConfigureAwait(false);
             var record = new CreatedRoom { origin = Origin, serverId = caps.serverId, room = room, generation = seed.document.generation,
                 catalogHash = seed.catalog.hash, ownerCredential = owner };
             cancellation.ThrowIfCancellationRequested();

@@ -5,7 +5,7 @@ namespace Protobot.Collaboration.Server {
     // Short accounting locks only. Never hold this gate while doing room work or I/O.
     public sealed class ProcessBudget {
         public const int MaxRooms = 8, MaxRequests = 64, MaxRoomRequests = 32, MaxEvents = 32, MaxTransfers = 2;
-        public const long MaxRetainedBytes = 128L * 1024 * 1024;
+        public const long MaxRetainedBytes = 512L * 1024 * 1024;
         public const long MaxDecodedBytes = 256L * 1024 * 1024;
         public const long MaxSceneBytes = 256L * 1024 * 1024;
         private readonly object gate = new object();

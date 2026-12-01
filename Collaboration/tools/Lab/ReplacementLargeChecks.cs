@@ -10,9 +10,9 @@ internal static partial class Program {
     private static async Task ReplacementLargeChecks(string directory) {
         var source = LargeAsset("generation-old-0");
         int encoded = GeometryTransfer.Encode(source).Length;
-        Check(encoded * 7L < GeometryTransfer.MaxRoomBytes && encoded * 14L > GeometryTransfer.MaxRoomBytes,
+        Check(encoded * 14L < GeometryTransfer.DefaultBytes && encoded * 28L > GeometryTransfer.DefaultBytes,
             "two independently valid generations exceed one cumulative geometry cache quota");
-        GeometryAsset[] Assets(string generation) => Enumerable.Range(0, 7).Select(i => {
+        GeometryAsset[] Assets(string generation) => Enumerable.Range(0, 14).Select(i => {
             var asset = new GeometryAsset { name = "generation-" + generation + "-" + i, vertices = source.vertices, triangles = source.triangles };
             asset.hash = DocumentModel.GeometryHash(asset); return asset;
         }).ToArray();
@@ -38,7 +38,7 @@ internal static partial class Program {
         Check(DocumentModel.Hash(client.Snapshot) == original && retained.assets.All(GeometryTransfer.HasGeometry),
             "canceling large candidate hydration preserves all geometry needed by the previous accepted generation");
         await client.JoinAsync("Complete large resync", acceptReplacement: true);
-        Check(client.IsConnected && client.Snapshot.generation == replaced.generation && client.Snapshot.assets.Length == 7 &&
+        Check(client.IsConnected && client.Snapshot.generation == replaced.generation && client.Snapshot.assets.Length == 14 &&
             client.Snapshot.assets.All(a => a.name.StartsWith("generation-new-", StringComparison.Ordinal) && GeometryTransfer.HasGeometry(a)),
             "a complete valid replacement hydrates without accumulating old-generation geometry against its quota");
     }

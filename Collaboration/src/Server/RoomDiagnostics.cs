@@ -13,19 +13,18 @@ namespace Protobot.Collaboration.Server {
         }
         public RoomDiagnostic Diagnostics() {
             lock (gate) {
-                var retained = document.assets.Select(a => a.hash).ToHashSet(System.StringComparer.Ordinal);
-                long unusedBytes = 0; int unused = 0;
-                foreach (var item in assetBytes) if (!retained.Contains(item.Key)) { unused++; unusedBytes += item.Value.Length; }
+                var used = MeasureGeometryUsage();
                 var geometry = GeometryUsage;
                 return DiagnosticExport.Room(new RoomDiagnostic { room = Name, generation = document.generation, catalogHash = catalog.hash,
                     documentHash = diagnosticHash, revision = document.revision, status = IsHealthy ? "ready" : "room-storage-failed-restart-required",
                     usage = new RoomUsage {
                         participants = new ResourceMetric(ActiveCount(), 10), memberships = new ResourceMetric(members.Count, 1000),
                         assets = new ResourceMetric(assetBytes.Count, DocumentModel.MaxAssets),
-                        retainedGeometryBytes = new ResourceMetric(geometry.bytes, GeometryTransfer.MaxRoomBytes),
-                        decodedArrayBytes = new ResourceMetric(geometry.arrays, GeometryTransfer.MaxMaterializedBytes),
-                        liveInstanceArrayBytes = new ResourceMetric(geometry.instances, GeometryTransfer.MaxSceneGeometryBytes),
-                        unusedUploads = new ResourceMetric(unused, GeometryTransfer.MaxUnusedAssets), unusedUploadBytes = new ResourceMetric(unusedBytes, GeometryTransfer.MaxUnusedBytes),
+                        largestModelBytes = new ResourceMetric(assetBytes.Values.Select(bytes => (long)bytes.Length).DefaultIfEmpty().Max(), geometryLimits.modelBytes),
+                        retainedGeometryBytes = new ResourceMetric(geometry.bytes, geometryLimits.roomBytes),
+                        decodedArrayBytes = new ResourceMetric(geometry.arrays, geometryLimits.DecodedBytes),
+                        liveInstanceArrayBytes = new ResourceMetric(geometry.instances, geometryLimits.LiveInstanceBytes),
+                        unusedUploads = new ResourceMetric(used.unusedAssets, geometryLimits.UnusedAssets), unusedUploadBytes = new ResourceMetric(used.unusedBytes, geometryLimits.UnusedBytes),
                         parts = new ResourceMetric(document.parts.Length, DocumentModel.MaxParts), chains = new ResourceMetric(document.chains.Length, DocumentModel.MaxChains),
                         historyBytes = new ResourceMetric(historyBytes, 64L * 1024 * 1024), receipts = new ResourceMetric(receiptCount, 20000),
                         journalEvents = new ResourceMetric(events.Count, 20000), historyEntries = members.Values.Sum(m => (long)m.history.Count)

@@ -63,7 +63,8 @@ namespace Protobot.Collaboration {
         };
         public int EditRequestByteLimit => largeEditsVersion == CollaborationProtocol.LargeEditsVersion
             ? CollaborationProtocol.MaxEditRequestBytes : WireJson.MaxMessageBytes;
-        public int GeometryAssetByteLimit { get; private set; } = GeometryTransfer.LegacyMaxAssetBytes;
+        public int GeometryAssetByteLimit => geometryLimits.modelBytes;
+        public int GeometryRoomByteLimit => geometryLimits.roomBytes;
         public string ActiveTransport { get; private set; }
         public CollaborationTransport Transport { get; }
         public long ConnectionEpoch => Interlocked.Read(ref connectionEpoch);
@@ -139,7 +140,8 @@ namespace Protobot.Collaboration {
                 DocumentModel.Require(capabilities.protocol == 1 && capabilities.version == CollaborationProtocol.Version, "server-version-mismatch");
                 DocumentModel.Require(capabilities.room == room && capabilities.catalogHash == catalog.hash, "catalog-or-room-mismatch");
                 DocumentModel.Require(Transport != CollaborationTransport.ShortPolling || capabilities.shortPollingVersion == CollaborationProtocol.ShortPollingVersion, "short-polling-unavailable");
-                GeometryAssetByteLimit = GeometryTransfer.ServerAssetLimit(capabilities);
+                geometryLimits = GeometryTransfer.ServerLimits(capabilities);
+                supportsGeometryUsage = capabilities.geometryLimits != null;
                 AppearanceVersion = capabilities.customAppearanceVersion;
                 SupportsMirror = capabilities.mirrorVersion == CollaborationProtocol.MirrorVersion;
                 DocumentModel.Require(capabilities.largeEditsVersion >= 0 &&
@@ -166,7 +168,8 @@ namespace Protobot.Collaboration {
                 var joined = await Post<JoinRequest, JoinResponse>("join", new JoinRequest {
                     room = room, catalogHash = catalog.hash, name = name, password = password, ownerCredential = ownerCredential, viewer = viewer,
                     resumeToken = resumeToken, expectedGeneration = capabilities.generation, roomIdentity = capabilities.roomIdentity,
-                    resynchronizeFromGeneration = replaced ? previousGeneration : null, largeEditsVersion = largeEditsVersion
+                    resynchronizeFromGeneration = replaced ? previousGeneration : null, largeEditsVersion = largeEditsVersion,
+                    geometryLimitsVersion = supportsGeometryUsage ? GeometryTransfer.LimitsVersion : capabilities.geometryLimitsVersion
                 }, CancellationToken.None, 10000).ConfigureAwait(false);
                 DocumentModel.Validate(joined.document, catalog);
                 DocumentModel.Require(capabilities.geometryTransfer && joined.document.schema == 2, "geometry-transfer-required");

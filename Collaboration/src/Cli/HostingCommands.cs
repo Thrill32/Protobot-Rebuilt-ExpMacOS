@@ -38,6 +38,37 @@ internal static partial class Program {
         string policy = options.Required("--directory-policy"); registry.ConfigureDirectory(admin, policy);
         Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { directoryPolicy = policy })); return 0;
     }
+    private static int ConfigureGeometry(Options options) {
+        var admin = ReadServerAdmin(options.Required("--admin-file"));
+        string room = options.Required("--room");
+        DocumentModel.Require(DocumentModel.ValidId(room), "invalid-room");
+        DocumentModel.Require(!options.Has("--config") || !options.Has("--profile") && !options.Has("--install-dir"), "use-profile-or-config");
+        int? ReadMiB(string option) {
+            if (!options.Has(option)) return null;
+            DocumentModel.Require(int.TryParse(options.Get(option), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out int mib) &&
+                mib > 0 && mib <= GeometryTransfer.MaxRoomBytes / GeometryTransfer.MiB, "invalid-room-geometry-limits");
+            return mib * GeometryTransfer.MiB;
+        }
+        string config = options.Get("--config");
+        if (config == null) {
+            string root = InstallRoot(options);
+            var profile = Profiles(root).SingleOrDefault(p => p.name == options.Get("--profile", "default"));
+            DocumentModel.Require(profile != null && profile.kind == "server", "geometry-limits-require-server-profile");
+            config = Path.Combine(profile.stateDirectory, "data", "server.json");
+        }
+        int? model = ReadMiB("--model-mib"), retained = ReadMiB("--retained-mib");
+        using var registry = new RoomRegistry(config, recover: false);
+        var limits = registry.ConfigureGeometry(admin, room, model, retained);
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {
+            room, modelBytes = limits.modelBytes, retainedBytes = limits.roomBytes,
+            decodedBytes = limits.DecodedBytes, liveInstanceBytes = limits.LiveInstanceBytes,
+            unusedUploadBytes = limits.UnusedBytes, unusedUploads = limits.UnusedAssets,
+            processRetainedBytes = ProcessBudget.MaxRetainedBytes, processDecodedBytes = ProcessBudget.MaxDecodedBytes,
+            processLiveInstanceBytes = ProcessBudget.MaxSceneBytes
+        }));
+        return 0;
+    }
     private static async Task<int> Hosting(string operation, Options options) {
         bool delegated = options.Has("--creation-key-file") || options.Has("--open-creation");
         DocumentModel.Require(operation == "create" || !delegated, "server-admin-required");

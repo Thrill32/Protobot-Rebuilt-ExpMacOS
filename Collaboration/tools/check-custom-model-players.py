@@ -303,13 +303,15 @@ def main():
                 assert report["notification"] == "Submitted large-claw-size to the shared room."
             else:
                 assert report["hash"] == before["hash"] == report["clientHash"] and report["assets"] == before["assets"]
-                assert "8 MiB encoded geometry limit" in report["status"] == report["notification"]
-                assert "Update the collaboration server" in report["notification"]
-            if not args.baseline:
+                assert report["status"] == report["notification"]
+                assert "8 MiB encoded geometry limit" in report["status"] or f"{maximum:,} encoded bytes per model" in report["status"]
+            if not args.baseline and maximum <= 64 * 1024 * 1024:
                 before = command(output, "inspect")
                 report = command(output, "import", fixture_root / "over-limit.stl")
                 assert report["hash"] == before["hash"] == report["clientHash"] and report["assets"] == before["assets"]
-                assert f"{maximum // (1024 * 1024)} MiB encoded geometry limit" in report["status"] == report["notification"]
+                assert report["status"] == report["notification"]
+                assert (f"{maximum // (1024 * 1024)} MiB encoded geometry limit" in report["status"] or
+                        f"{maximum:,} encoded bytes per model" in report["status"])
                 if not args.headless:
                     command(output, "capture", root / (output.stem + "-limit.png"))
             converge(host, guest, count)

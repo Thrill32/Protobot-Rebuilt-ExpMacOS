@@ -19,7 +19,7 @@ Paint applies one solid RGB color to all the body's material slots and removes t
 | Diffuse textures | 8 distinct local paths across used materials |
 | Compressed source image bytes | 16 MiB total |
 | Diffuse image dimensions and decoded pixels | 2048 × 2048 maximum, 16 MiB total RGB24 |
-| Encoded asset and retained room | 64 MiB each, appearance included |
+| Encoded asset and retained room | 128 MiB each by default, appearance included. [Room limits](LARGE_MODELS.md) |
 | Shared room accounting | 128 MiB retained decoded cost and 128 MiB live instance cost, appearance included |
 | Unity appearance-bearing models | 384 MiB logical resource cost across live models, copies, templates and retained undo objects |
 

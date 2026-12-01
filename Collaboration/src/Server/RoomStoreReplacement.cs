@@ -23,9 +23,11 @@ namespace Protobot.Collaboration.Server {
             }
             DocumentModel.Require(generation == info.generation && minimum == info.initialRevision && info.migrationRevision == minimum, "room-storage-corrupt");
         }
-        internal void ConfigurePolicy(StoredRoomInfo info) {
+        internal void ConfigurePolicy(StoredRoomInfo info, bool geometryOverride = false) {
             using var transaction = db.BeginTransaction();
             Execute("UPDATE info SET data=$data WHERE id=1", transaction, ("$data", WireJson.Encode(info)));
+            // Older helpers must refuse a database carrying limits they cannot enforce.
+            if (geometryOverride) Execute("PRAGMA user_version=5;", transaction);
             Finish(transaction, "room-policy");
         }
         internal void Replace(StoredRoomInfo info, Document next, Dictionary<string, byte[]> assets, IEnumerable<StoredMember> members, bool appearance = false) {
@@ -37,9 +39,10 @@ namespace Protobot.Collaboration.Server {
             foreach (var asset in assets) InsertAsset(asset.Key, asset.Value, transaction);
             foreach (var member in members) SaveMember(member, transaction);
             Execute("UPDATE info SET data=$data WHERE id=1", transaction, ("$data", WireJson.Encode(info)));
-            Execute("UPDATE state SET checkpoint_revision=$revision,history_bytes=$bytes WHERE id=1; PRAGMA user_version=3;", transaction,
+            Execute("UPDATE state SET checkpoint_revision=$revision,history_bytes=$bytes WHERE id=1;", transaction,
                 ("$revision", next.revision), ("$bytes", info.retiredHistoryBytes));
-            if (appearance) Execute("PRAGMA user_version=4;", transaction);
+            Execute(info.geometryLimits != null ? "PRAGMA user_version=5;" :
+                appearance ? "PRAGMA user_version=4;" : "PRAGMA user_version=3;", transaction);
             Checkpoint(next, transaction);
             Finish(transaction, "replacement"); checkpointRevision = next.revision; checkpointBytes = 0;
         }

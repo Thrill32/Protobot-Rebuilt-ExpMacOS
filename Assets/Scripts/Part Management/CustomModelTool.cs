@@ -83,8 +83,8 @@ namespace Protobot {
             });
             void UpdateUnitLabel() => unitButton.GetComponentInChildren<Text>().text = "Source units: " + UnitNames[units];
             AddLabel(panel, "Diffuse colors and supported textures are embedded in your build.", 185, 55);
-            if (shared) AddLabel(panel, $"This room allows {CollaborationSession.CustomGeometryByteLimit / (1024 * 1024)} MiB encoded geometry per model (file size can differ). " +
-                (CollaborationSession.CustomGeometryByteLimit < GeometryTransfer.MaxAssetBytes ? "Update the server for 64 MiB." : "64 MiB total per room."), 235, 55);
+            if (shared) AddLabel(panel, $"Encoded geometry limits are {CollaborationSession.CustomGeometryByteLimit / GeometryTransfer.MiB} MiB per model " +
+                $"and {CollaborationSession.CustomGeometryRoomByteLimit / GeometryTransfer.MiB} MiB retained in this room. Source file size can differ.", 235, 55);
             AddButton(panel, "Choose OBJ / STL / GLB file…", shared ? 300 : 250, ChooseFile);
             AddButton(panel, "Cancel", shared ? 342 : 292, CancelMode);
         }
@@ -128,8 +128,8 @@ namespace Protobot {
             var (data, images) = await Task.Run(() => {
                 var parsed = CustomModelImporter.ReadPackage(path, inchesPerUnit, out var sources);
                 GeometryTransfer.RequireAppearanceSupport(parsed.appearance != null, appearanceVersion);
-                if (sources.Count > 0) CollaborationScene.ValidatePendingTextures(parsed, maximum);
-                else if (shared || parsed.appearance != null) CollaborationScene.ValidateCustomImport(parsed, maximum);
+                if (!shared && sources.Count > 0) CollaborationScene.ValidatePendingTextures(parsed, maximum);
+                else if (!shared && parsed.appearance != null) CollaborationScene.ValidateCustomImport(parsed, maximum);
                 return (parsed, sources);
             });
             if (this == null || request != generation || !isActiveAndEnabled) return null;
@@ -138,16 +138,18 @@ namespace Protobot {
                 throw new InvalidOperationException("The active room changed while reading the model. Import it again.");
             long appearanceCost = CustomModel.AppearanceCost(data);
             CustomModel.RequireAppearanceCapacity(appearanceCost);
-            if (shared && appearanceCost > 0) CollaborationSession.RequireRoomAppearanceCapacity(appearanceCost);
             if (images.Count > 0) {
                 CustomModel.DecodeSourceImages(data.appearance, images);
-                await Task.Run(() => CollaborationScene.ValidateCustomImport(data, maximum));
+                if (!shared) await Task.Run(() => CollaborationScene.ValidateCustomImport(data, maximum));
                 if (this == null || request != generation || !isActiveAndEnabled) return null;
                 if (shared != CollaborationSession.IsShared || maximum != CollaborationSession.CustomGeometryByteLimit ||
                     appearanceVersion != CollaborationSession.CustomAppearanceVersion)
                     throw new InvalidOperationException("The active room changed while reading the model. Import it again.");
             }
-            if (shared && appearanceCost > 0 && images.Count > 0) CollaborationSession.RequireRoomAppearanceCapacity(appearanceCost);
+            if (shared) {
+                await CollaborationSession.CheckCustomImportAsync(data);
+                if (this == null || request != generation || !isActiveAndEnabled) return null;
+            }
             var obj = CustomModel.Create(data, PivotCamera.Main.focusPosition, Quaternion.identity);
             if (shared) {
                 publishing = true;

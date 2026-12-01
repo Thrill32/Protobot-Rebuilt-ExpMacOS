@@ -47,6 +47,10 @@ internal static partial class Program {
                 await AppearanceChecks(directory);
                 Console.WriteLine("Appearance passed: " + assertions + " assertions. Artifacts: " + directory); return 0;
             }
+            if (args.Contains("--geometry-limits-only")) {
+                await GeometryLimitChecks(directory);
+                Console.WriteLine("Geometry limits passed: " + assertions + " assertions. Artifacts: " + directory); return 0;
+            }
             if (args.Contains("--large-model-only")) {
                 await LargeModelChecks(directory);
                 Console.WriteLine("Large models passed: " + assertions + " assertions. Artifacts: " + directory); return 0;
@@ -123,6 +127,7 @@ internal static partial class Program {
             await RoomCreationChecks(directory);
             await DirectoryChecks(directory);
             await ShutdownChecks(directory);
+            await GeometryLimitChecks(directory);
             await AssetChecks(directory);
             await LargeModelChecks(directory);
             await AppearanceChecks(directory);

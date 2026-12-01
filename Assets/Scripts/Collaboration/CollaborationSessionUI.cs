@@ -432,6 +432,7 @@ namespace Protobot {
         }
 
         private static string FriendlyStatus(string value) => value switch {
+            "geometry-limits-client-required" => "Update Protobot to join this room. Its custom-model limits exceed this player’s supported limits.",
             "saved-access-has-pending-edits" => "Saved access still has unresolved edits. Rejoin and check their outcomes before using Forget.",
             "room-replacement-client-required" => "This replaced room requires an updated collaboration client and its matching catalog before admission.",
             "room-replacement-busy" => "Another creation or replacement is being processed. Check any prepared attempt before a new confirmation.",

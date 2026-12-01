@@ -38,6 +38,7 @@ namespace Protobot.Collaboration.Server {
         private TaskCompletionSource<bool> changed = Signal();
         private Document document;
         private StoredRoomInfo roomInfo;
+        private GeometryLimits geometryLimits = new GeometryLimits();
         private long transientVersion;
         private string diagnosticHash;
         private long historyBytes;
@@ -47,6 +48,8 @@ namespace Protobot.Collaboration.Server {
         private volatile bool storageFailed;
         private volatile bool stopping;
         private ProcessBudget processBudget;
+        internal int ModelByteLimit => geometryLimits.modelBytes;
+        internal int RetainedByteLimit => geometryLimits.roomBytes;
         private long SceneBytes(Document value) => value.parts.Where(p => p.catalogId == "CUSTOM").Sum(p => assetArrayBytes[p.assetHash]);
         internal (long bytes, long arrays, long instances) GeometryUsage => (assetBytes.Values.Sum(b => (long)b.Length), assetArrayBytes.Values.Sum(), SceneBytes(document));
         internal void AdoptBudget(ProcessBudget budget) => processBudget = budget;
@@ -66,7 +69,10 @@ namespace Protobot.Collaboration.Server {
         public long Revision { get { lock (gate) return document.revision; } }
         public Document Snapshot { get { lock (gate) return WireJson.Clone(document); } }
         public Capabilities Capabilities { get { lock (gate) return new Capabilities { durable = IsDurable, participantAdministration = true,
-            geometryLimitsVersion = GeometryTransfer.LimitsVersion, geometryAssetBytes = GeometryTransfer.MaxAssetBytes,
+            // Keep the v1 envelope readable so the old player can receive the admission refusal.
+            geometryLimitsVersion = GeometryTransfer.PreviousLimitsVersion,
+            geometryAssetBytes = Math.Min(geometryLimits.modelBytes, GeometryTransfer.PreviousMaxBytes),
+            geometryLimits = WireJson.Clone(geometryLimits),
                 customAppearanceVersion = CustomAppearance.Version,
                 mirrorVersion = CollaborationProtocol.MirrorVersion, largeEditsVersion = CollaborationProtocol.LargeEditsVersion,
             roomReplacementVersion = IsDurable ? RoomReplacement.Version : 0, roomIdentity = RoomStore.Identity(roomInfo),
@@ -87,8 +93,14 @@ namespace Protobot.Collaboration.Server {
                 DocumentModel.Require(seed == null || seed.room == archive.info.room && seed.catalog?.hash == archive.info.catalog.hash, "recovery-catalog-or-room-mismatch");
                 Name = archive.info.room; catalog = archive.info.catalog; document = archive.document;
                 roomInfo = archive.info;
+                geometryLimits = roomInfo.geometryLimits ?? geometryLimits;
                 salt = archive.info.salt; passwordHash = archive.info.passwordHash; ownerHash = archive.info.ownerHash;
-                assetBytes = archive.assets; foreach (var bytes in assetBytes.Values) IndexAsset(GeometryTransfer.Decode(bytes)); minimumCursor = archive.info.migrationRevision;
+                assetBytes = archive.assets;
+                foreach (var item in archive.assetMetadata) {
+                    assetNames.Add(item.Key, item.Value.name);
+                    assetArrayBytes.Add(item.Key, item.Value.arrayBytes);
+                }
+                minimumCursor = archive.info.migrationRevision;
                 events.AddRange(archive.events); historyBytes = archive.historyBytes; Recovered = true;
                 foreach (var loaded in archive.members.Values) {
                     var data = loaded.member;
@@ -101,7 +113,7 @@ namespace Protobot.Collaboration.Server {
             else {
                 DocumentModel.Require(seed != null, "recovery-room-not-found");
                 DocumentModel.Validate(seed.document, seed.catalog);
-                GeometryTransfer.RequireHydrated(seed.document);
+                GeometryTransfer.RequireHydrated(seed.document, geometryLimits);
                 foreach (var asset in DocumentModel.Assets(seed.document)) { assetBytes.Add(asset.hash, GeometryTransfer.Encode(asset)); IndexAsset(asset); }
                 Name = seed.room; document = WireJson.Clone(GeometryTransfer.References(seed.document)); document.schema = 2; minimumCursor = document.revision; catalog = WireJson.Clone(seed.catalog);
                 passwordHash = Password(seed.password ?? ""); ownerHash = string.IsNullOrEmpty(seed.ownerCredential) ? null : TokenHash(seed.ownerCredential);
@@ -120,7 +132,8 @@ namespace Protobot.Collaboration.Server {
                 DocumentModel.Require(request != null && request.protocol == 1, "protocol-mismatch");
                 DocumentModel.Require(request.room == null || request.room == Name, "catalog-or-room-mismatch");
                 DocumentModel.Require(request.version == CollaborationProtocol.Version, "server-version-mismatch");
-                DocumentModel.Require(request.geometryLimitsVersion == GeometryTransfer.LimitsVersion, "geometry-limits-client-required");
+                DocumentModel.Require(request.geometryLimitsVersion == GeometryTransfer.LimitsVersion ||
+                    request.geometryLimitsVersion == GeometryTransfer.PreviousLimitsVersion && geometryLimits.AllowsPreviousClient, "geometry-limits-client-required");
                 DocumentModel.Require(request.customAppearanceVersion == CustomAppearance.Version, "appearance-client-required");
                 DocumentModel.Require(request.mirrorVersion == CollaborationProtocol.MirrorVersion, "mirror-client-required");
                 DocumentModel.Require(request.largeEditsVersion == CollaborationProtocol.LargeEditsVersion, "large-edits-client-required");

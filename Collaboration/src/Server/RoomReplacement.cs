@@ -43,14 +43,12 @@ namespace Protobot.Collaboration.Server {
             RoomReplacement.ValidateTarget(request.expected);
             // Bounded portable validation/materialization happens before taking the edit
             // gate. Authority and the exact precondition are checked again at publication.
-            DocumentModel.Require(request.content != null, "invalid-replacement-request"); request.content.Validate();
+            DocumentModel.Require(request.content != null, "invalid-replacement-request"); request.content.Validate(geometryLimits);
             DocumentModel.Require(request.content.catalog.hash == catalog.hash, "catalog-mismatch");
             var content = GeometryTransfer.CloneDocument(request.content.document);
-            DocumentModel.Validate(content, catalog); GeometryTransfer.RequireHydrated(content);
             var bytes = DocumentModel.Assets(content).ToDictionary(a => a.hash, GeometryTransfer.Encode, StringComparer.Ordinal);
             var names = DocumentModel.Assets(content).ToDictionary(a => a.hash, a => a.name, StringComparer.Ordinal);
             var arrays = DocumentModel.Assets(content).ToDictionary(a => a.hash, GeometryTransfer.MaterializedBytes, StringComparer.Ordinal);
-            GeometryTransfer.RequireSceneBudget(content, hash => arrays[hash]);
             var next = GeometryTransfer.References(content);
             next.schema = 2;
             next.generation = Guid.NewGuid().ToString("N"); next.tombstones = Array.Empty<VersionRef>(); next.chainTombstones = Array.Empty<VersionRef>();
@@ -74,7 +72,7 @@ namespace Protobot.Collaboration.Server {
                 var info = new StoredRoomInfo { schema = 2, room = Name, roomIdentity = RoomStore.Identity(roomInfo), generation = next.generation,
                     initialRevision = next.revision, migrationRevision = next.revision, ownerHash = ownerHash, salt = salt, passwordHash = passwordHash,
                     catalog = catalog, replacements = previous.Append(result).ToArray(), retiredHistoryBytes = lifetimeCost,
-                    allowEditorProjectReplacement = roomInfo.allowEditorProjectReplacement };
+                    allowEditorProjectReplacement = roomInfo.allowEditorProjectReplacement, geometryLimits = roomInfo.geometryLimits };
                 var records = members.Values.Select(m => { var record = m.Record(); record.historyCursor = 0; return record; }).ToArray();
                 var old = GeometryUsage;
                 long byteDelta = bytes.Values.Sum(b => (long)b.Length) - old.bytes;

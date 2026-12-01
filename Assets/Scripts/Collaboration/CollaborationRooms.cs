@@ -74,7 +74,8 @@ namespace Protobot {
                 : "Room operation canceled. Any prepared owner record is retained. Use Check before another creation; your project and local file are unchanged."; }
             catch (Exception error) {
                 string code = error is CollaborationException known ? known.Code : WireFailure.Code(error);
-                status = CreationFeedback(code) + " Your project and local file are unchanged." + (replacing
+                string explanation = error is CollaborationException quota && quota.GeometryDetail != null ? DescribeGeometryLimit(quota) : CreationFeedback(code);
+                status = explanation + " Your project and local file are unchanged." + (replacing
                     ? " If an attempt was prepared, use Check; replacement is never resent automatically."
                     : code == "room-creation-key-required" || code == "server-admin-required" ? " Correct the authority before a new explicit confirmation." : " If a private record was prepared, use Check; do not resend creation.");
             }

@@ -90,7 +90,20 @@ sudo -u protobot /opt/protobot-collab/protobot-collab room restore \
 
 Initialize the new registry first with `server-init`. Restore registers the archived room ID/generation/catalog/credentials/history atomically, without making a new membership or resetting content. Existing IDs/duplicate identities are refused, even for failed rooms. To restore a damaged room in the current stopped registry, preserve/quarantine its entire `rooms/<id>` directory outside `rooms/` first, then use `room restore` with the current config/admin file. Keep every original/quarantined copy stopped. Update the unit config path when moving registries, preserve the public endpoint and matching catalog, then start and run authenticated sustained doctor and player recovery checks for each room. Single-room stores can move into a registry by stopped backup followed by `room restore`; direct filesystem-path registration is not an HTTP operation.
 
-See [multi-room contracts and process limits](../README.md#dedicated-multi-room-hosting). In brief: eight rooms, loaded geometry budgets of 128 MiB encoded / 256 MiB decoded cost / 256 MiB live-instance cost, two transfers total, 64 requests and 32 event streams. Each room keeps its original quotas. Corrupt/locked/over-budget rooms remain unavailable while healthy rooms continue. Room count, identity and catalog are never changed automatically. Debian/Pi execution, systemd restoration, Windows/Linux permission/rename behavior, cross-OS archives and trusted public HTTPS/proxy transfers remain field/CI acceptance checks.
+To change a deployed room’s limits, stop the service, run the command as the service account, and start the same service again. Omit both MiB options to show limits.
+
+```sh
+sudo systemctl stop protobot-collab
+sudo -u protobot /opt/protobot-collab/protobot-collab room-limits \
+  --config /var/lib/protobot-collab/server/server.json \
+  --admin-file /var/lib/protobot-collab/server/admin.json \
+  --room team-cad --retained-mib 192
+sudo systemctl start protobot-collab
+```
+
+[Managed-profile syntax and Raspberry Pi memory guidance](../LARGE_MODELS.md).
+
+See [multi-room contracts and process limits](../README.md#dedicated-multi-room-hosting). In brief: eight rooms, loaded geometry budgets of 512 MiB encoded / 256 MiB decoded cost / 256 MiB live-instance cost, two transfers total, 64 requests and 32 event streams. Rooms default to 128 MiB per encoded model and 128 MiB retained. Corrupt/locked/over-budget rooms remain unavailable while healthy rooms continue. Room count, identity and catalog are never changed automatically. Debian/Pi execution, systemd restoration, Windows/Linux permission/rename behavior, cross-OS archives and trusted public HTTPS/proxy transfers remain field/CI acceptance checks.
 
 ## Choose the listening ports
 

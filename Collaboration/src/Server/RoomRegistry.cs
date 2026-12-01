@@ -128,7 +128,7 @@ namespace Protobot.Collaboration.Server {
             }
             DocumentModel.Require(File.Exists(Path.Combine(path, "room.sqlite")), "registered-room-database-missing");
             entry.store = new RoomStore(path);
-            DocumentModel.Require(entry.store.StorageVersion is 2 or 3, "registered-room-storage-version-mismatch");
+            DocumentModel.Require(entry.store.StorageVersion is 2 or 3 or 4 or 5, "registered-room-storage-version-mismatch");
             var archive = entry.store.Load(migrate: false);
             var expected = entry.registration;
             DocumentModel.Require(archive != null && archive.info.room == expected.room && RoomStore.Identity(archive.info) == expected.generation &&
@@ -172,6 +172,16 @@ namespace Protobot.Collaboration.Server {
             RecoveryFiles.Write(Path.Combine(root, "server.json"), updated, 16384);
             configuration.directoryPolicy = policy;
         }
+        public GeometryLimits ConfigureGeometry(ServerAdministration admin, string name, int? modelBytes, int? roomBytes) {
+            Authenticate(admin);
+            DocumentModel.Require(entries.TryGetValue(name, out var entry) && entry.name == name, "room-not-found");
+            DocumentModel.Require(entry.failure == "offline" && entry.registration != null, "geometry-limits-require-stopped-server");
+            try {
+                Open(entry, Path.Combine(root, "rooms", name), attachBudget: false);
+                return entry.room.ConfigureGeometry(modelBytes, roomBytes);
+            }
+            finally { entry.store?.Dispose(); entry.store = null; entry.room = null; }
+        }
         public RoomDirectory PublicDirectory() {
             DocumentModel.Require(DirectoryPolicy == "public", "room-directory-disabled");
             Entry[] snapshot; lock (gate) snapshot = entries.Values.Take(ServerRooms.DirectoryLimit).ToArray();
@@ -209,7 +219,7 @@ namespace Protobot.Collaboration.Server {
             DocumentModel.Require(seed != null && DocumentModel.ValidId(seed.room) && DocumentModel.ValidAssetHash(seed.ownerCredential) &&
                 (seed.password == null || seed.password.Length <= 256) && seed.document != null && seed.document.revision == 0, "invalid-room-bootstrap");
             Admission(seed.room, seed.document.generation, Hash(seed.ownerCredential));
-            new RoomExport { schema = GeometryTransfer.HasAppearance(seed.document) ? 2 : 1, catalog = seed.catalog, document = seed.document }.Validate();
+            new RoomExport { schema = GeometryTransfer.HasAppearance(seed.document) ? 2 : 1, catalog = seed.catalog, document = seed.document }.Validate(new GeometryLimits());
             string stage = Path.Combine(root, "staging", "create-" + Guid.NewGuid().ToString("N"));
             RecoveryFiles.CreateDirectory(stage);
             try {
@@ -220,6 +230,12 @@ namespace Protobot.Collaboration.Server {
             finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }
         }
         public HostedRoomStatus Restore(string archive) {
+            // Offline restores hold the registry lock and must account for rooms that
+            // will also be loaded when the server starts.
+            foreach (var entry in entries.Values.Where(e => e.failure == "offline")) {
+                try { Open(entry, Path.Combine(root, "rooms", entry.name)); entry.failure = null; }
+                catch (Exception error) { entry.failure = Failure(error); entry.store?.Dispose(); entry.store = null; entry.room = null; }
+            }
             string stage = Path.Combine(root, "staging", "restore-" + Guid.NewGuid().ToString("N"));
             try { RoomBackup.Restore(archive, stage); return Publish(stage); }
             finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }

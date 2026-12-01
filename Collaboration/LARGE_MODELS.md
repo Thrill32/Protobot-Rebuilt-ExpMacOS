@@ -1,32 +1,51 @@
-# Larger shared custom models — November 18, 2026
+# Custom-model limits for collaboration
 
-Updated players and helpers support **64 MiB of encoded geometry per custom model**, up from 8 MiB. A valid 16,300,084-byte binary STL in the focused test encodes to **43,578,311 bytes** (41.6 MiB), so a 16 or 32 MiB encoded cap would still reject it. The rendered Unity fixture also has a 16,300,084-byte source and encodes to **43,415,921 bytes**, with 978,000 vertices and 326,000 triangles. Both are synthetic valid precision fixtures; the original VEX claw file remains untested.
+The default is **128 MiB per encoded custom model** and **128 MiB of retained encoded geometry per room**. Encoded size is the JSON geometry posted to the helper, including imported appearance. It can be larger than the source OBJ, STL or GLB. An administrator can change either encoded limit for one existing room after installing a helper that supports room limits.
 
-The previous [false-success fix](CUSTOM_MODEL_IMPORT.md) is retained. Success still requires authority acceptance and local materialization; failures never claim an import succeeded.
+## Inspect or change a managed room
 
-## Limits and compatibility
+Stop the selected server profile with Ctrl+C or stop its service. Use its installed launcher and the existing private `admin.json`. The example uses the **cad-server** profile and a state directory at `/var/lib/protobot-collab/team-state`. Substitute the state path and service name used on your host.
 
-| Resource | Current bound |
+```sh
+./collab-tools/protobot-collab room-limits --profile cad-server --room team-cad \
+  --admin-file /var/lib/protobot-collab/team-state/data/admin.json
+
+./collab-tools/protobot-collab room-limits --profile cad-server --room team-cad \
+  --admin-file /var/lib/protobot-collab/team-state/data/admin.json \
+  --model-mib 192 --retained-mib 256
+```
+
+Supply just `--retained-mib 192` to raise total capacity while using the room’s current model limit. Omit both options to show the effective limits in bytes. Both options accept whole MiB. A protected admin file is required for inspection and changes. Keep the credential inside that file with mode 0600 on Unix or an operator-only ACL on Windows.
+
+Start the same profile again using its usual **`protobot-collab start --profile cad-server`** command and listener options, or restart its service. Clients negotiate the limits when they join or reconnect. Later changes use the same command and restart with the same binaries. For a manually configured registry, use `--config /path/to/server.json` in place of `--profile cad-server`.
+
+Overrides persist in the room database and travel with an offline backup and restore. An override writes SQLite and backup version 5 so older helpers refuse a database whose policy they cannot enforce. It preserves the existing room identity, geometry hashes, membership and undo history. Retain a private stopped-server backup before the initial helper update if you need to run an older release again. A portable project export carries project content. A newly created room starts at the defaults, so to seed a larger portable project, create an empty room, set its limits offline, restart, then replace the room project.
+
+## Budgets
+
+| Resource | Effective bound |
 | --- | --- |
-| One encoded custom asset | **64 MiB**, formerly 8 MiB |
-| Unused uploads before placement commits | **64 MiB or 16 assets**, formerly 16 MiB or 16 assets |
-| Total retained encoded geometry per room, including history | **64 MiB**, unchanged |
-| Unique decoded primitive arrays per room/client | **128 MiB**, unchanged |
-| Decoded primitive-array cost summed over live model instances | **128 MiB**, unchanged |
-| Multi-room process geometry | **128 MiB encoded / 256 MiB decoded / 256 MiB live-instance cost**, unchanged |
-| Transfers | **One per room, two per multi-room process, two-minute request deadline**, unchanged |
-| Ordinary metadata snapshots / wire messages | **2 MiB / 4 MiB**, unchanged; geometry uses authenticated HTTP |
-| Source import | **64 MB file / 500,000 triangles / 1,500,000 vertices**, unchanged |
+| One encoded model | 128 MiB by default, configurable through 256 MiB |
+| Retained encoded geometry in one room | 128 MiB by default, configurable through 256 MiB |
+| Unique decoded geometry cost per room and client | 128 MiB |
+| Live custom-model instance cost per room | 128 MiB |
+| Unused uploads per room | Up to 16 assets and at most the room’s encoded per-model limit |
+| Distinct stored assets per room | 256 |
+| Loaded geometry across one helper process | 512 MiB retained encoded, 256 MiB decoded cost, 256 MiB live-instance cost |
+| Concurrent transfers | Up to two per process, one asset transfer per room |
+| Source import | 64 MiB, up to 500,000 triangles and 1,500,000 vertices |
 
-The unused allowance must fit one full asset because geometry is durably uploaded before an `AddParts` reference can commit. The total room limit still applies. Repeated instances reuse one encoded asset but each counts toward live-instance costs. These logical bounds do not promise total RAM or performance on a Pi.
+The model limit must fit inside the retained limit. The helper refuses reductions that would strand stored models, retained bytes or existing unused uploads. Geometry referenced by past edits stays charged to the room for undo and redo. Copying a model reuses its encoded geometry hash. Each live instance adds its own instance cost. Model and retained overrides leave the decoded and live-instance budgets at their fixed values. The process-wide caps still apply when several rooms have spare individual capacity.
 
-Capabilities advertise `geometryLimitsVersion: 1` and `geometryAssetBytes: 67108864`. Updated Join requests acknowledge the limits version. The server rejects older clients **before creating or resuming membership**, so they cannot enter a room and then fail to hydrate a larger model. New clients reject unsupported advertised limits before admission and validate/encode against the selected server's actual bound. CPU-heavy encoding runs on a worker, keeping Unity's main thread available.
+Updated clients check the applicable budget and report the size, limit and available capacity when they can calculate it before an upload or edit. The helper validates current usage at publication, including concurrent uploads. Previous clients with the 64 MiB transfer capability may join only rooms configured at or below 64 MiB for both model and retained bytes. Rooms with higher settings return `geometry-limits-client-required` before admitting or resuming that client. This also protects an older client from subsequent edits in an initially small room. Updated players can still negotiate the 64 MiB or original 8 MiB limit with compatible older helpers.
 
-New players still support older 0.9 helpers. Missing capability fields mean the original **8 MiB** limit; their import dialog and errors report 8 MiB and explain that the server needs updating. They do not send oversized geometry to an old helper. Existing small-room editing/save/reconnect remains usable. An old player may display a generic request rejection when pointed at the updated server; update every player.
+## Raspberry Pi memory
 
-Wire version **0.9.0-alpha**, envelope/document/storage/archive formats, authentication, owner/editor/viewer checks and geometry hashes remain unchanged. Existing room identities, memberships, receipts, history and catalogs need no recreation. Once a larger asset is retained, an older 8 MiB helper cannot reopen that room, even if its visible instance was deleted: geometry retained by history still counts. Keep a stopped pre-update backup and the original helper/catalog if rollback is needed.
+The limits measure logical geometry costs. A Pi also needs RAM for the runtime, SQLite and its page cache, request buffers, canonical encoding and validation, editing history and other services on the host. A new upload can temporarily hold incoming JSON, decoded data and normalized JSON at once. Replacement and startup can validate a candidate while prior geometry is loaded. Simultaneous transfers in two rooms compound those peaks. Increasing the limits also raises the amount each participating computer may need to download and keep while building meshes.
 
-## Validation
+Set each limit to the smallest value your room needs. On a Pi with limited RAM, exercise a representative upload, late join and restart before raising multiple rooms. Compare the server report’s measured working set with its logical retained, decoded and live-instance costs. Check memory pressure and out-of-memory events on the host. A tight live-instance or process-wide budget can still refuse a project after increasing the encoded limits. The override and restart were exercised on macOS. Pi peak memory at the higher ceilings remains unmeasured.
+
+## November 18, 2026 validation for the prior 64 MiB release
 
 Evidence is retained under ignored `Collaboration/artifacts/custom-model-limits/`. All profiles, source files, room stores and saves are disposable. Earlier upgrade and false-success-fix artifacts remain preserved.
 
@@ -39,18 +58,18 @@ Evidence is retained under ignored `Collaboration/artifacts/custom-model-limits/
 
 The import harness invokes the real File-menu, units/Choose, asynchronous callback, parser, upload, accepted transaction, materialization, G confirmation and save/open paths in independent players. Only the OS picker is substituted. Native focus, the original VEX file, Pi execution and Windows/Linux runtime execution remain field checks. See `verification.json` for final per-check and artifact identities; failed harness attempts are retained separately.
 
-## Trying the update
+### Prior release artifacts
 
-New artifacts are under **`Collaboration/artifacts/custom-model-limits/`**:
+The prior 64 MiB artifacts are under **`Collaboration/artifacts/custom-model-limits/`**:
 
 - Mac: `players/Protobot.app`.
 - Windows: the complete `players/Windows/` directory.
 - Pi with a 64-bit ARM Linux OS: the complete `helpers/linux-arm64/` directory. Keep its runtime files together; the executable alone is insufficient.
 - Other helpers: `helpers/osx-arm64`, `helpers/win-x64`, `helpers/linux-x64`.
 
-For an existing room with the original upgrade catalog, use **`Launch existing room.command`** (Mac) or `Launch existing room.cmd` (Windows). They pass a preserved original catalog through the established `--collab-catalog` option. Join and credentials remain explicit. The new helper loads an existing room's stored catalog; do not recreate or reinitialize its data directory to update it.
+For an existing room with the original upgrade catalog, use **`Launch existing room.command`** (Mac) or `Launch existing room.cmd` (Windows). They pass a preserved original catalog through the established `--collab-catalog` option. Join and credentials remain explicit. The helper loads an existing room's stored catalog; do not recreate or reinitialize its data directory to update it.
 
-Update **the server helper and all players**, following the existing [installation/update workflow](INSTALLATION.md), with the service stopped and an independently retained backup. Starting the updated player alone against the old Pi helper retains the 8 MiB cap. No deployment, Pi access, room overwrite, catalog rewrite or migration of existing user data was performed here.
+The [installation update workflow](INSTALLATION.md) applies to later releases. The commands below reproduce the earlier fixtures.
 
 To rerun the focused regression from `Collaboration`, use the pinned SDK and a rebuilt lab:
 

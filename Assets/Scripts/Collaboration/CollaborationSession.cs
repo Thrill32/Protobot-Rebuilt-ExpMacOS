@@ -51,13 +51,35 @@ namespace Protobot {
         private Participant[] participants = Array.Empty<Participant>();
         private string[] mutations = { "Placement / Move", "G / R / handles", "Connect", "Paint / properties", "Copies / paste", "Custom models / mounts", "Chains", "Simulation set pose", "Delete", "Personal undo / redo" };
         public static bool IsShared => instance != null && instance.client != null;
-        internal static void RequireRoomAppearanceCapacity(long addition) {
+        private static void RequireRoomInstanceCapacity(long addition) {
             var accepted = instance.committed;
             var costs = DocumentModel.Assets(accepted).ToDictionary(asset => asset.hash, GeometryTransfer.MaterializedBytes, StringComparer.Ordinal);
             GeometryTransfer.RequireSceneBudget(accepted, hash => costs[hash], addition);
         }
+        internal static async Task CheckCustomImportAsync(CustomModelData data) {
+            var session = instance;
+            var connection = session.client;
+            long epoch = connection.ConnectionEpoch;
+            var asset = await Task.Run(() => CollaborationScene.CaptureAsset(data));
+            DocumentModel.Require(instance == session && session.client == connection && connection.ConnectionEpoch == epoch,
+                "client-connection-changed");
+            RequireRoomInstanceCapacity(GeometryTransfer.MaterializedBytes(asset));
+            await connection.CheckAssetCapacityAsync(asset);
+            DocumentModel.Require(instance == session && session.client == connection && connection.ConnectionEpoch == epoch,
+                "client-connection-changed");
+        }
+        internal static bool CheckCustomCopyCapacity(IEnumerable<CustomModelData> models) {
+            if (!IsShared) return true;
+            try {
+                RequireRoomInstanceCapacity(models.Sum(data => data.appearance?.ResourceBytes(data.vertices.Length, data.triangles.Length) ??
+                    ((long)data.vertices.Length * sizeof(double) + (long)data.triangles.Length * sizeof(int))));
+                return true;
+            }
+            catch (CollaborationException error) { instance.Report(error); return false; }
+        }
         internal static int CustomAppearanceVersion => IsShared ? instance.client.AppearanceVersion : CustomAppearance.Version;
         public static int CustomGeometryByteLimit => IsShared ? instance.client.GeometryAssetByteLimit : GeometryTransfer.MaxAssetBytes;
+        public static int CustomGeometryRoomByteLimit => IsShared ? instance.client.GeometryRoomByteLimit : GeometryTransfer.MaxRoomBytes;
         public static bool IsApplying => instance != null && instance.applying;
         public static bool CanPreview => !IsShared || instance.client.IsConnected && !instance.busy && !instance.submitting && !instance.reserving && instance.committed.revision >= instance.lastSubmittedRevision;
         public static bool CanEdit => CanPreview && (!IsShared || instance.client.Participant.role != "viewer");
@@ -154,6 +176,8 @@ namespace Protobot {
                 attempt.Token.ThrowIfCancellationRequested();
                 catalog = CollaborationScene.Catalog;
                 committed = CollaborationScene.CaptureDocument(catalog);
+                await Task.Run(() => GeometryTransfer.RequireHydrated(committed, new GeometryLimits()), attempt.Token);
+                attempt.Token.ThrowIfCancellationRequested();
                 string hostedBaselineHash = DocumentModel.Hash(committed);
                 var builds = FindFirstObjectByType<BuildsManager>();
                 bool wasSaved = builds.CurrentBuildIsSaved;
@@ -387,7 +411,9 @@ namespace Protobot {
             bool FitsBudget() {
                 int routes = copy ? CompleteRoutes(ids.ToHashSet(StringComparer.Ordinal)).Count() : 0;
                 return CheckEditBudget(ids.Length, ids.Length + (copy && moveOriginals ? ids.Length : 0) + routes,
-                    copy ? ids.Length : 0, routes);
+                    copy ? ids.Length : 0, routes) &&
+                    (!copy || CheckCustomCopyCapacity(bodies.Select(body => body.GetComponent<CustomModel>())
+                        .Where(model => model != null).Select(model => model.Snapshot())));
             }
             if (!FitsBudget()) { denied?.Invoke(); return; }
             reserving = true; status = "Waiting for edit reservation…";
@@ -924,7 +950,23 @@ namespace Protobot {
         }
         private void ClearGhosts() { foreach (var key in ghosts.Keys.ToArray()) RemoveGhost(key); }
         internal static void ReportCustomImportFailure(Exception error) { if (instance != null) instance.Report(error); }
-        private void Report(Exception error) { AdmissionFeedback(error); status = error is CollaborationException known ? known.Code switch {
+        private static string DescribeGeometryLimit(CollaborationException error) {
+            var detail = error.GeometryDetail;
+            string budget = error.Code switch {
+                "asset-byte-limit" => "encoded bytes per model",
+                "asset-room-quota" => "retained encoded bytes in this room",
+                "asset-unused-quota" => "unused upload bytes in this room",
+                "asset-materialization-quota" => "decoded geometry bytes in this room",
+                _ => "live-instance geometry bytes in this room"
+            };
+            string remaining = detail.remainingRoomBytes.HasValue
+                ? $" The room has {detail.remainingRoomBytes.Value:N0} retained bytes remaining."
+                : $" This budget has {Math.Max(0, detail.limit - detail.used):N0} bytes available.";
+            if (error.Code is "asset-unused-quota" or "asset-materialization-quota" && detail.remainingRoomBytes.HasValue)
+                remaining += $" This budget has {Math.Max(0, detail.limit - detail.used):N0} bytes available.";
+            return $"This change needs {detail.addition:N0} bytes. The limit is {detail.limit:N0} {budget}." + remaining;
+        }
+        private void Report(Exception error) { AdmissionFeedback(error); status = error is CollaborationException known ? known.GeometryDetail != null ? DescribeGeometryLimit(known) : known.Code switch {
             "connection-attempt-timeout" => "The connection attempt reached its three-minute limit. Accepted content, known membership and pending outcomes are kept. Retry explicitly when ready.",
             "safe-retry-exhausted" => "Safe connection attempts exhausted. Check the network or server, then retry explicitly. Accepted content and pending outcomes are kept.",
             "room-full" => "The room is full (10 active participants or 1,000 retained memberships). Ask the owner to check usage, then retry explicitly.",
@@ -932,10 +974,9 @@ namespace Protobot {
             "short-polling-unavailable" => "This helper does not support short polling. Use an existing transport or update the helper with the matching release and catalog.",
             "asset-unused-quota" => "The room's unused upload budget is full. Reuse an uploaded model or start a new room.",
             "asset-room-quota" or "asset-client-quota" or "asset-materialization-quota" => "The room's custom geometry budget is full. Save your accepted build before starting a new room.",
-            "asset-byte-limit" or "local-serialization-limit" => $"This model exceeds the shared room's {CustomGeometryByteLimit / (1024 * 1024)} MiB encoded geometry limit. " +
-                (CustomGeometryByteLimit < GeometryTransfer.MaxAssetBytes ? "Update the collaboration server to share larger models." : "Reduce mesh detail and import again; OBJ/STL file size can differ."),
+            "asset-byte-limit" or "local-serialization-limit" => $"This model exceeds the shared room's {CustomGeometryByteLimit:N0}-byte encoded model limit. Source file size can differ.",
             "edit-byte-limit" => "The encoded edit exceeds this room's network size limit. Reduce the selection and try again.",
-            "geometry-limits-client-required" => "Update this player to join a server that supports larger custom models.",
+            "geometry-limits-client-required" => "Update Protobot to join this room. Its custom-model limits exceed this player’s supported limits.",
             "geometry-limits-unsupported" => "This server advertises unsupported model limits. Update the player and collaboration server together.",
             "appearance-client-required" => "Update this player to join a server that preserves imported model appearance.",
             "appearance-helper-required" => "Update the collaboration server to share models with imported colors or textures.",

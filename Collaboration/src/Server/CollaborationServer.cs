@@ -109,7 +109,7 @@ namespace Protobot.Collaboration.Server {
                         context.Response.StatusCode = error.Code == "owner-required" || error.Code == "server-admin-required" || error.Code == "room-creation-key-required" || error.Code == "room-directory-disabled" ? 403 :
                             error.Code == "room-not-found" ? 404 : error.Code == "server-stopping" || error.Code == "room-unavailable" || error.Code == "room-storage-failed-restart-required" ? 503 :
                             error.Code == "invalid-session" || error.Code == "membership-revoked" ? 401 : 409;
-                        await Reject(context, error.Code, context.Response.StatusCode, error.RetryAfterMilliseconds);
+                        await Reject(context, error.Code, context.Response.StatusCode, error.RetryAfterMilliseconds, error.GeometryDetail);
                     }
                 }
                 catch (Exception error) when (error is System.Runtime.Serialization.SerializationException || error is ArgumentException || error is BadHttpRequestException) {
@@ -121,7 +121,8 @@ namespace Protobot.Collaboration.Server {
             });
             app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(15) });
             var rootCapabilities = registry == null ? Room.Capabilities : new Capabilities { durable = true, multiRoom = true, registryVersion = RoomRegistry.Version,
-                geometryLimitsVersion = GeometryTransfer.LimitsVersion, geometryAssetBytes = GeometryTransfer.MaxAssetBytes,
+                geometryLimitsVersion = GeometryTransfer.PreviousLimitsVersion, geometryAssetBytes = GeometryTransfer.PreviousMaxBytes,
+                geometryLimits = new GeometryLimits(),
                 customAppearanceVersion = CustomAppearance.Version,
                 mirrorVersion = CollaborationProtocol.MirrorVersion, largeEditsVersion = CollaborationProtocol.LargeEditsVersion,
                 roomCreationVersion = ServerRooms.CreationVersion, roomCreationPolicy = registry.CreationPolicy, serverId = registry.ServerId,
@@ -140,16 +141,19 @@ namespace Protobot.Collaboration.Server {
                     if (admin) registry.Authenticate(Token(context));
                     else registry.AuthorizeCreation(context.Request.Headers.ContainsKey("Authorization") ? Token(context) : null);
                     DocumentModel.Require(await registry.Creation.WaitAsync(0, context.RequestAborted), "server-creation-busy");
+                    bool processTransfer = false;
                     try {
+                        DocumentModel.Require(await budget.Transfers.WaitAsync(0, context.RequestAborted), "server-transfer-busy"); processTransfer = true;
                         // Admin seeds have a separate bounded local-export envelope; ordinary wire messages stay 4 MiB.
                         var limit = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
-                        if (limit != null && !limit.IsReadOnly) limit.MaxRequestBodySize = LocalJson.MaxBytes;
+                        const int bodyLimit = GeometryTransfer.DefaultBytes + LocalJson.MetadataBytes;
+                        if (limit != null && !limit.IsReadOnly) limit.MaxRequestBodySize = bodyLimit;
                         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted); timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                        var seed = await Read<Bootstrap>(context, LocalJson.MaxBytes, timeout.Token);
+                        var seed = await Read<Bootstrap>(context, bodyLimit, timeout.Token);
                         timeout.Token.ThrowIfCancellationRequested();
                         await Write(context, await Task.Run(() => registry.Create(seed)));
                     }
-                    finally { registry.Creation.Release(); }
+                    finally { if (processTransfer) budget.Transfers.Release(); registry.Creation.Release(); }
                 }
                 app.MapPost("/admin/rooms", context => CreateRoom(context, true));
                 app.MapPost("/rooms", context => CreateRoom(context, false));
@@ -193,6 +197,7 @@ namespace Protobot.Collaboration.Server {
                 foreach (var reference in DocumentModel.AssetWrites(transaction)) GeometryTransfer.ValidateReference(reference);
                 await Write(context, room.Commit(token, transaction));
             });
+            app.MapGet(path + "/geometry-usage", context => Write(context, Resolve(context).GeometryUsageSnapshot(Token(context))));
             // One active transfer per room; refuse excess requests instead of queueing unbounded bodies.
             app.MapMethods(path + "/assets/{hash}", new[] { "PUT", "GET", "HEAD" }, async context => {
                 var room = Resolve(context);
@@ -209,22 +214,26 @@ namespace Protobot.Collaboration.Server {
                     DocumentModel.Require(await budget.Transfers.WaitAsync(0, context.RequestAborted), "server-transfer-busy"); processTransfer = true;
                     if (upload) {
                         var limit = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
-                        if (limit != null && !limit.IsReadOnly) limit.MaxRequestBodySize = GeometryTransfer.MaxAssetBytes;
-                        DocumentModel.Require(!context.Request.ContentLength.HasValue || context.Request.ContentLength <= GeometryTransfer.MaxAssetBytes, "asset-byte-limit");
-                        using var bytes = new MemoryStream(); var buffer = new byte[GeometryTransfer.BufferBytes]; int read;
+                        room.RequireUploadLength(context.Request.ContentLength.GetValueOrDefault());
+                        if (limit != null && !limit.IsReadOnly) limit.MaxRequestBodySize = room.ModelByteLimit + (long)GeometryTransfer.BufferBytes;
+                        using var bytes = new MemoryStream((int)context.Request.ContentLength.GetValueOrDefault());
+                        var buffer = new byte[GeometryTransfer.BufferBytes]; int read;
                         while ((read = await context.Request.Body.ReadAsync(buffer, timeout.Token)) > 0) {
                             room.AuthorizeAsset(token, hash, true);
-                            DocumentModel.Require(bytes.Length + read <= GeometryTransfer.MaxAssetBytes, "asset-byte-limit"); bytes.Write(buffer, 0, read);
+                            if (bytes.Length + read > room.ModelByteLimit) room.RequireUploadLength(bytes.Length + read);
+                            bytes.Write(buffer, 0, read);
                         }
-                        timeout.Token.ThrowIfCancellationRequested(); room.PutAsset(token, hash, bytes.ToArray());
-                        await Write(context, new WireError());
+                        timeout.Token.ThrowIfCancellationRequested();
+                        bytes.TryGetBuffer(out var body);
+                        int storedBytes = room.PutAsset(token, hash, body);
+                        await Write(context, new GeometryUploadResult { storedBytes = storedBytes });
                     }
                     else {
-                        byte[] bytes = room.GetAsset(token, hash);
+                        var bytes = room.ReadAsset(token, hash);
                         context.Response.ContentType = "application/json"; context.Response.ContentLength = bytes.Length;
                         for (int offset = 0; offset < bytes.Length; offset += GeometryTransfer.BufferBytes) {
                             room.AuthorizeAsset(token, hash, false);
-                            await context.Response.Body.WriteAsync(bytes.AsMemory(offset, Math.Min(GeometryTransfer.BufferBytes, bytes.Length - offset)), timeout.Token);
+                            await context.Response.Body.WriteAsync(bytes.Slice(offset, Math.Min(GeometryTransfer.BufferBytes, bytes.Length - offset)), timeout.Token);
                         }
                     }
                 }
@@ -240,15 +249,18 @@ namespace Protobot.Collaboration.Server {
                 // replacement never introduces eight parallel portable-body buffers.
                 var candidate = registry?.Creation ?? standaloneReplacement;
                 DocumentModel.Require(await candidate.WaitAsync(0, context.RequestAborted), "room-replacement-busy");
+                bool processTransfer = false;
                 try {
+                    DocumentModel.Require(await budget.Transfers.WaitAsync(0, context.RequestAborted), "server-transfer-busy"); processTransfer = true;
                     var limit = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
-                    if (limit != null && !limit.IsReadOnly) limit.MaxRequestBodySize = LocalJson.MaxBytes;
+                    int bodyLimit = room.RetainedByteLimit + LocalJson.MetadataBytes;
+                    if (limit != null && !limit.IsReadOnly) limit.MaxRequestBodySize = bodyLimit;
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted); timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                    var request = await Read<RoomReplacementRequest>(context, LocalJson.MaxBytes, timeout.Token);
+                    var request = await Read<RoomReplacementRequest>(context, bodyLimit, timeout.Token);
                     timeout.Token.ThrowIfCancellationRequested();
                     await Write(context, await Task.Run(() => room.Replace(credential, request)));
                 }
-                finally { candidate.Release(); }
+                finally { if (processTransfer) budget.Transfers.Release(); candidate.Release(); }
             });
             app.MapPost(path + "/leave", async context => { Resolve(context).Leave(Token(context)); await Write(context, new WireError()); });
             app.MapGet(path + "/participants", context => Write(context, Resolve(context).Memberships(Token(context))));
@@ -341,13 +353,13 @@ namespace Protobot.Collaboration.Server {
             }
             return LocalJson.Decode<T>(stream.ToArray(), maximum);
         }
-        private static Task Reject(HttpContext context, string code, int status, int hint = 0) {
+        private static Task Reject(HttpContext context, string code, int status, int hint = 0, GeometryLimitDetail detail = null) {
             context.Response.StatusCode = status;
             int delay = ConnectionRetry.CooldownMilliseconds(code, hint);
             if (delay > 0) context.Response.Headers.RetryAfter = ((delay + 999) / 1000).ToString(System.Globalization.CultureInfo.InvariantCulture);
             // HEAD carries no JSON body. Only a fixed vocabulary is projected by clients.
             if (context.Request.Method == "HEAD" || code == "server-stopping") context.Response.Headers["X-Protobot-Rejection"] = code;
-            return Write(context, new WireError { error = code });
+            return Write(context, new WireError { error = code, geometryDetail = detail });
         }
         private static async Task Write<T>(HttpContext context, T value) {
             context.Response.ContentType = "application/json";

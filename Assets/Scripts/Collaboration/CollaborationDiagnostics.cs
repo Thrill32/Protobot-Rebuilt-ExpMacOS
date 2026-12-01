@@ -69,7 +69,8 @@ namespace Protobot {
             string Count(ResourceMetric metric) => metric == null ? "unavailable" : metric.used + " / " + metric.limit;
             string Bytes(ResourceMetric metric) => metric == null ? "unavailable" : $"{metric.used / 1048576.0:0.00} / {metric.limit / 1048576.0:0.00} MiB";
             uiResources.text = "Last sampled room usage\nParticipants " + Count(usage.participants) + "; event streams " + Count(usage.eventStreams) +
-                "; transfers " + Count(usage.transfers) + "\nLogical geometry costs (not measured memory):\nRetained " + Bytes(usage.retainedGeometryBytes) +
+                "; transfers " + Count(usage.transfers) + "\nLogical geometry costs (not measured memory):\nLargest model " + Bytes(usage.largestModelBytes) +
+                "\nRetained " + Bytes(usage.retainedGeometryBytes) +
                 "; decoded arrays " + Bytes(usage.decodedArrayBytes) + "\nLive instance arrays " + Bytes(usage.liveInstanceArrayBytes) +
                 "\nUnused uploads " + Count(usage.unusedUploads) + " (" + Bytes(usage.unusedUploadBytes) + ")\nHistory " + Bytes(usage.historyBytes) +
                 "; receipts " + Count(usage.receipts);

@@ -43,7 +43,7 @@ internal static partial class Program {
             Check(created.accepted, "diagnostic fixture accepts shared geometry instances");
             var report = await owner.ResourcesAsync(); var usage = report.selectedRoom.usage;
             Check(report.source == "room-owner" && report.rooms.Length == 0 && report.process == null && report.selectedRoom.room == a.room, "owner sees only selected room, never another room or process");
-            Check(usage.assets.used == 1 && usage.retainedGeometryBytes.used == encoded.Length && usage.retainedGeometryBytes.limit == GeometryTransfer.MaxRoomBytes &&
+            Check(usage.assets.used == 1 && usage.retainedGeometryBytes.used == encoded.Length && usage.retainedGeometryBytes.limit == GeometryTransfer.DefaultBytes &&
                 usage.decodedArrayBytes.used == GeometryTransfer.MaterializedBytes(asset) && usage.liveInstanceArrayBytes.used == 2 * GeometryTransfer.MaterializedBytes(asset), "logical retained, decoded and live-instance usage has distinct correct quotas");
             Check(usage.unusedUploads.used == 0 && usage.receipts.used == 1 && usage.historyEntries == 1 && usage.historyBytes.used > 0 && usage.receipts.limit == 20000, "referencing edits update unused/history/receipt counters");
             for (int i = 0; i < GeometryTransfer.MaxUnusedAssets; i++) { var unused = Asset("Unused diagnostic " + i); room.PutAsset(raw.token, unused.hash, GeometryTransfer.Encode(unused)); }

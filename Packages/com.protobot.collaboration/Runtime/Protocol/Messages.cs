@@ -189,6 +189,7 @@ namespace Protobot.Collaboration {
         [System.Runtime.Serialization.OptionalField] public bool participantAdministration;
         [System.Runtime.Serialization.OptionalField] public bool geometryTransfer = true;
         [System.Runtime.Serialization.OptionalField] public int geometryLimitsVersion, geometryAssetBytes;
+        [System.Runtime.Serialization.OptionalField] public GeometryLimits geometryLimits;
         [System.Runtime.Serialization.OptionalField] public int customAppearanceVersion;
         [System.Runtime.Serialization.OptionalField] public int mirrorVersion;
         [System.Runtime.Serialization.OptionalField] public int largeEditsVersion;
@@ -224,9 +225,22 @@ namespace Protobot.Collaboration {
         public bool durable, recovered;
         public long revision;
     }
-    [Serializable] public sealed class WireError { public string error; }
+    [Serializable] public sealed class GeometryUploadResult { public int storedBytes; }
+    [Serializable] public sealed class WireError {
+        public string error;
+        [System.Runtime.Serialization.OptionalField] public GeometryLimitDetail geometryDetail;
+    }
+
+    [Serializable] public sealed class GeometryLimitDetail {
+        public long addition, used, limit;
+        public long? remainingRoomBytes;
+        internal bool IsValid => addition > 0 && addition <= int.MaxValue && used >= 0 && used <= limit &&
+            limit > 0 && limit <= GeometryTransfer.MaxRoomBytes &&
+            (remainingRoomBytes == null || remainingRoomBytes >= 0 && remainingRoomBytes <= GeometryTransfer.MaxRoomBytes);
+    }
 
     public sealed class CollaborationException : Exception {
+        public GeometryLimitDetail GeometryDetail { get; set; }
         public string Code { get; }
         // Local exception metadata only; HTTP guidance is optional Retry-After.
         public int RetryAfterMilliseconds { get; }

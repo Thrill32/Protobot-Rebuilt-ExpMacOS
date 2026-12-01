@@ -14,6 +14,8 @@ namespace Protobot.Collaboration {
             public readonly Dictionary<string, int> sizes = new Dictionary<string, int>(StringComparer.Ordinal);
         }
         public int AppearanceVersion { get; private set; }
+        private GeometryLimits geometryLimits = new GeometryLimits { modelBytes = GeometryTransfer.LegacyMaxAssetBytes };
+        private bool supportsGeometryUsage;
         private GeometryCache geometryCache = new GeometryCache();
         private readonly SemaphoreSlim transferGate = new SemaphoreSlim(1, 1);
         private void Cache(GeometryAsset asset, int bytes, GeometryCache cache = null) {
@@ -22,8 +24,9 @@ namespace Protobot.Collaboration {
                 if (geometry.TryGetValue(asset.hash, out var existing)) {
                     DocumentModel.Require(existing.name == asset.name, "asset-hash-mismatch"); return;
                 }
+                geometryLimits.RequireModel(bytes, geometrySizes.Values.Sum(v => (long)v));
                 DocumentModel.Require(geometry.Values.Sum(GeometryTransfer.MaterializedBytes) + GeometryTransfer.MaterializedBytes(asset) <= GeometryTransfer.MaxMaterializedBytes, "asset-materialization-quota");
-                DocumentModel.Require(geometry.Count < DocumentModel.MaxAssets && geometrySizes.Values.Sum(v => (long)v) + bytes <= GeometryTransfer.MaxRoomBytes, "asset-client-quota");
+                DocumentModel.Require(geometry.Count < DocumentModel.MaxAssets && geometrySizes.Values.Sum(v => (long)v) + bytes <= GeometryRoomByteLimit, "asset-client-quota");
                 geometry.Add(asset.hash, asset); geometrySizes.Add(asset.hash, bytes);
             }
         }
@@ -75,27 +78,76 @@ namespace Protobot.Collaboration {
             }
             finally { transferGate.Release(); }
         }
-        public async Task UploadAssetAsync(GeometryAsset asset, CancellationToken cancellation = default) {
+        private async Task<GeometryUsage> ReadGeometryUsageAsync(CancellationToken cancellation) {
+            if (supportsGeometryUsage) {
+                var used = await Get<GeometryUsage>("geometry-usage", cancellation).ConfigureAwait(false);
+                DocumentModel.Require(used != null && used.retainedBytes >= 0 && used.retainedBytes <= GeometryRoomByteLimit &&
+                    used.decodedBytes >= 0 && used.decodedBytes <= geometryLimits.DecodedBytes && used.assets >= 0 && used.assets <= DocumentModel.MaxAssets &&
+                    used.unusedBytes >= 0 && used.unusedBytes <= used.retainedBytes && used.unusedBytes <= geometryLimits.UnusedBytes &&
+                    used.unusedAssets >= 0 && used.unusedAssets <= used.assets && used.unusedAssets <= geometryLimits.UnusedAssets, "invalid-geometry-usage");
+                return used;
+            }
+            // Older helpers cannot report uploads from other members. Cached usage is a lower bound.
+            lock (gate) return new GeometryUsage {
+                retainedBytes = geometryCache.sizes.Values.Sum(size => (long)size),
+                decodedBytes = geometryCache.assets.Values.Sum(GeometryTransfer.MaterializedBytes), assets = geometryCache.assets.Count
+            };
+        }
+
+        public Task CheckAssetCapacityAsync(GeometryAsset asset, CancellationToken cancellation = default) =>
+            PrepareUploadsAsync(new[] { asset }, upload: false, cancellation);
+        public Task UploadAssetAsync(GeometryAsset asset, CancellationToken cancellation = default) =>
+            PrepareUploadsAsync(new[] { asset }, upload: true, cancellation);
+
+        private async Task PrepareUploadsAsync(GeometryAsset[] assets, bool upload, CancellationToken cancellation) {
+            if (assets.Length == 0) return;
             DocumentModel.Require(IsConnected, "disconnected");
             DocumentModel.Require(Participant?.role != "viewer", "viewer-read-only");
-            GeometryTransfer.RequireAppearanceSupport(asset.appearance != null, AppearanceVersion);
             long epoch = ConnectionEpoch;
             await transferGate.WaitAsync(cancellation).ConfigureAwait(false);
             try {
-                int maximum = GeometryAssetByteLimit;
-                // Large JSON encoding is pure geometry work; never block Unity's UI thread.
-                byte[] bytes = await Task.Run(() => GeometryTransfer.Encode(asset, maximum), cancellation).ConfigureAwait(false);
-                bool present;
-                try { await TransferAsync(HttpMethod.Head, asset.hash, null, cancellation).ConfigureAwait(false); present = true; }
-                catch (CollaborationException error) when (error.Code == "missing-asset") { present = false; }
-                if (!present) await TransferAsync(HttpMethod.Put, asset.hash, bytes, cancellation).ConfigureAwait(false);
-                var decoded = GeometryTransfer.Decode(bytes);
-                lock (gate) {
+                var used = await ReadGeometryUsageAsync(cancellation).ConfigureAwait(false);
+                var missing = new List<GeometryAsset>();
+                foreach (var asset in assets) {
+                    GeometryTransfer.RequireAppearanceSupport(asset.appearance != null, AppearanceVersion);
+                    try { await TransferAsync(HttpMethod.Head, asset.hash, null, cancellation).ConfigureAwait(false); continue; }
+                    catch (CollaborationException error) when (error.Code == "missing-asset") { }
+                    long size = await Task.Run(() => GeometryTransfer.EncodedSize(asset, cancellation), cancellation).ConfigureAwait(false);
+                    long decoded = GeometryTransfer.MaterializedBytes(asset);
+                    used.RequireUpload(geometryLimits, size, decoded);
+                    used.retainedBytes += size; used.decodedBytes += decoded; used.assets++;
+                    used.unusedBytes += size; used.unusedAssets++;
+                    missing.Add(asset);
+                }
+                if (!upload) return;
+                foreach (var asset in missing) {
                     DocumentModel.Require(ConnectionEpoch == epoch && IsConnected, "client-connection-changed");
-                    Cache(decoded, bytes.Length);
+                    byte[] bytes = await Task.Run(() => GeometryTransfer.Encode(asset, GeometryAssetByteLimit, cancellation), cancellation).ConfigureAwait(false);
+                    var response = await TransferAsync(HttpMethod.Put, asset.hash, bytes, cancellation).ConfigureAwait(false);
+                    int storedBytes = supportsGeometryUsage ? WireJson.Decode<GeometryUploadResult>(response).storedBytes : bytes.Length;
+                    DocumentModel.Require(storedBytes > 0 && storedBytes <= GeometryAssetByteLimit, "invalid-geometry-usage");
+                    var decoded = GeometryTransfer.Decode(bytes);
+                    lock (gate) {
+                        DocumentModel.Require(ConnectionEpoch == epoch && IsConnected, "client-connection-changed");
+                        Cache(decoded, storedBytes);
+                    }
                 }
             }
             finally { transferGate.Release(); }
+        }
+
+        private void CheckEditGeometry(Transaction transaction) {
+            lock (gate) {
+                var costs = geometryCache.assets.ToDictionary(item => item.Key, item => GeometryTransfer.MaterializedBytes(item.Value), StringComparer.Ordinal);
+                foreach (var asset in DocumentModel.AssetWrites(transaction).Where(GeometryTransfer.HasGeometry))
+                    costs[asset.hash] = GeometryTransfer.MaterializedBytes(asset);
+                var writes = transaction.writes ?? Array.Empty<Part>();
+                var custom = writes.Where(part => part?.catalogId == "CUSTOM").ToArray();
+                if (custom.Length == 0 || custom.Any(part => part.assetHash == null || !costs.ContainsKey(part.assetHash))) return;
+                var affected = writes.Select(part => part?.id).Concat(transaction.deletes ?? Array.Empty<string>()).ToHashSet(StringComparer.Ordinal);
+                long kept = document.parts.Where(part => part.catalogId == "CUSTOM" && !affected.Contains(part.id)).Sum(part => costs[part.assetHash]);
+                GeometryTransfer.RequireCapacity("asset-scene-quota", custom.Sum(part => costs[part.assetHash]), kept, geometryLimits.LiveInstanceBytes);
+            }
         }
         private async Task<byte[]> PrepareEditPayloadAsync(Transaction transaction, int maximum, CancellationToken cancellation) {
             var assets = DocumentModel.AssetWrites(transaction);
@@ -108,7 +160,8 @@ namespace Protobot.Collaboration {
             byte[] payload;
             try { payload = LocalJson.Encode(metadata, maximum, cancellation); }
             catch (CollaborationException error) when (error.Code == "local-serialization-limit") { throw new CollaborationException("edit-byte-limit"); }
-            foreach (var asset in assets) if (GeometryTransfer.HasGeometry(asset)) await UploadAssetAsync(asset, cancellation).ConfigureAwait(false);
+            CheckEditGeometry(transaction);
+            await PrepareUploadsAsync(assets.Where(GeometryTransfer.HasGeometry).ToArray(), upload: true, cancellation).ConfigureAwait(false);
             return payload;
         }
         private async Task<byte[]> TransferAsync(HttpMethod method, string hash, byte[] content, CancellationToken cancellation, Action<long, long?, int> progress = null, IProgress<ConnectionProgress> retryProgress = null) {
@@ -124,7 +177,8 @@ namespace Protobot.Collaboration {
                     if (content != null) { request.Content = new ByteArrayContent(content); request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json"); }
                     using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestCancellation).ConfigureAwait(false);
                     NetworkPolicy.CheckProxyResponse(response);
-                    DocumentModel.Require(!response.Content.Headers.ContentLength.HasValue || response.Content.Headers.ContentLength <= GeometryAssetByteLimit, "asset-byte-limit");
+                    if (response.IsSuccessStatusCode && response.Content.Headers.ContentLength.HasValue && method != HttpMethod.Put)
+                        geometryLimits.RequireModel(response.Content.Headers.ContentLength.Value);
                     if (response.IsSuccessStatusCode) progress?.Invoke(0, response.Content.Headers.ContentLength, attempt);
                     using var input = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
                     using var output = new MemoryStream(); var buffer = new byte[GeometryTransfer.BufferBytes]; int read;

@@ -18,9 +18,11 @@ namespace Protobot {
         public int PartCount => templates.Count;
         internal bool CheckSharedBudget() {
             int parts = templates.Sum(template => template.GetComponentsInChildren<SavedObject>(true).Length);
-            int assets = CollaborationSession.NewAssetCount(templates.SelectMany(template => template.GetComponentsInChildren<CustomModel>(true))
-                .Select(model => model.Snapshot()));
-            return CollaborationSession.CheckPlacementBudget(parts, chains.Length + ropes.Length, assets);
+            var models = templates.SelectMany(template => template.GetComponentsInChildren<CustomModel>(true))
+                .Select(model => model.Snapshot()).ToArray();
+            int assets = CollaborationSession.NewAssetCount(models);
+            return CollaborationSession.CheckPlacementBudget(parts, chains.Length + ropes.Length, assets) &&
+                CollaborationSession.CheckCustomCopyCapacity(models);
         }
         public readonly List<GameObject> GeneratedChains = new();
         public readonly List<GameObject> GeneratedRopes = new();
@@ -43,7 +45,9 @@ namespace Protobot {
             var ids = bodies.SelectMany(body => body.GetComponentsInChildren<SavedObject>()).Select(saved => saved.ConnectionId).ToHashSet();
             var chains = ChainLoop.SaveAll().Where(chain => chain.members.All(ids.Contains)).ToArray();
             var ropes = RopeRoute.Capture(ids);
-            if (!CollaborationSession.CheckPlacementBudget(ids.Count, chains.Length + ropes.Length)) return null;
+            if (!CollaborationSession.CheckPlacementBudget(ids.Count, chains.Length + ropes.Length) ||
+                !CollaborationSession.CheckCustomCopyCapacity(bodies.SelectMany(body => body.GetComponentsInChildren<CustomModel>()).Select(model => model.Snapshot())))
+                return null;
             return new SelectionPlacementData(bodies, frame, anchor != null, preview, duplicator, chains, ropes);
         }
 
@@ -80,8 +84,9 @@ namespace Protobot {
             if (CollaborationSession.IsShared) {
                 int parts = build.parts.Count(part => part.partId != "Error");
                 int routes = (build.chains?.Length ?? 0) + (build.ropes?.Length ?? 0);
-                int assets = CollaborationSession.NewAssetCount(build.parts.Where(part => part.IsCustomModel).Select(part => part.customModel));
-                if (!CollaborationSession.CheckPlacementBudget(parts, routes, assets)) return null;
+                var models = build.parts.Where(part => part.IsCustomModel).Select(part => part.customModel).ToArray();
+                int assets = CollaborationSession.NewAssetCount(models);
+                if (!CollaborationSession.CheckPlacementBudget(parts, routes, assets) || !CollaborationSession.CheckCustomCopyCapacity(models)) return null;
             }
             if (validateChains) BuildTransfer.ValidateChains(build);
             var data = new SelectionPlacementData(preview, duplicator) { RepeatPlacement = false, ResultSelection = selectResult };

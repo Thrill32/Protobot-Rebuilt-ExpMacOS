@@ -41,6 +41,8 @@ For a single room, omit `--snapshot` to initialize empty content from the instal
 
 Shared-server profiles begin empty; use existing [Create room and owner/admin flows](ROOM_MANAGEMENT.md). `start` preserves ordinary readiness, Ctrl+C/SIGTERM, shutdown and recovery. Participant saves, membership caches and owner records remain independent. Use `--collab-profile /absolute/lab-state/participant` when launching Unity; CLI installation does not change Unity's ordinary user profile. Preserve each participant's entire private profile when moving it.
 
+Stopped server profiles support `protobot-collab room-limits --profile <name> --room <id> --admin-file <private-admin.json>`. Add `--model-mib`, `--retained-mib` or both to update the selected room, then start the same profile. [Examples and limits](LARGE_MODELS.md).
+
 ## Update and choose a previous installation
 
 Stop managed servers, then explicitly select a complete verified local package:
