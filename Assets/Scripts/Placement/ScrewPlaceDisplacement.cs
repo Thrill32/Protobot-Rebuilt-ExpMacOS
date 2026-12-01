@@ -26,6 +26,10 @@ namespace Protobot {
                 if (!fixedFastener.TryGetSeat(currentHoleFace, out var seat)) return false;
                 displacement = new Displacement(seat.position, seat.rotation);
             }
+            else if (currentHoleFace.hole.source != null && currentHoleFace.hole.source.TryGetComponent<HoleCollider>(out var target) && target.ScrewEntry != null) {
+                var entry = target.ScrewEntry;
+                displacement = new Displacement(entry.FrontFace, entry.transform.rotation);
+            }
             else displacement = new Displacement(currentHoleFace.position, currentHoleFace.LookRotation);
             CollaborationScene.Read(currentHoleFace.hole.part);
             return true;

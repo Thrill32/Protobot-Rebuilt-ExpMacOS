@@ -503,6 +503,7 @@ Transform:
   m_ConstrainProportionsScale: 0
   m_Children:
   - {fileID: 7221011380131625255}
+  - {fileID: 2905741836204810101}
   - {fileID: 7221011379937674595}
   m_Father: {fileID: 7221011378521072554}
   m_RootOrder: 2
@@ -617,15 +618,26 @@ MonoBehaviour:
 
     size=0.164
 
-    depth=0.225
+    depth=0.18504
+
+    type=normal
+
+    axis=x
+
+    hole=(0.11614,-0.25,0)
+
+    shape=circle
+
+    size=0.164
+
+    depth=0.18504
 
     type=threaded
 
 
     axis=x
 
-    hole=(0,-0.25,
-    0)'
+    hole=(-0.11614,-0.25,0)'
   primaryHole: {fileID: 7221011380131625254}
   allowCenterInserts: 0
 --- !u!114 &7221011379262856435
@@ -668,12 +680,12 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 7221011379937674592}
   m_LocalRotation: {x: -0, y: 0.7071068, z: -0, w: 0.7071068}
-  m_LocalPosition: {x: 0, y: -0.25, z: 0}
-  m_LocalScale: {x: 0.16399999, y: 0.164, z: 0.225}
+  m_LocalPosition: {x: -0.11614, y: -0.25, z: 0}
+  m_LocalScale: {x: 0.164, y: 0.164, z: 0.18504}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 7221011379765375487}
-  m_RootOrder: 1
+  m_RootOrder: 2
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!64 &7221011379937674621
 MeshCollider:
@@ -704,13 +716,84 @@ MonoBehaviour:
   holeData:
     shape: {fileID: -8866702806410751908, guid: b3742fe5726aee84cb9d067be3423b22,
       type: 3}
-    depth: 0.225
-    size: {x: 0.16399999, y: 0.164}
+    depth: 0.18504
+    size: {x: 0.164, y: 0.164}
     part: {fileID: 7221011379765375484}
-    position: {x: 0, y: -0.25, z: 0}
+    position: {x: -0.11614, y: -0.25, z: 0}
     rotation: {x: -0, y: 0.7071068, z: -0, w: 0.7071068}
     forward: {x: 1.0000001, y: 0, z: -0.00000011920929}
+  screwEntry: {fileID: 2905741836204810103}
   holeType: 1
+  detectors: []
+  twoSided: 0
+--- !u!1 &2905741836204810100
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 2905741836204810101}
+  - component: {fileID: 2905741836204810102}
+  - component: {fileID: 2905741836204810103}
+  m_Layer: 11
+  m_Name: Clamp Screw Clearance
+  m_TagString: HoleCollider
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &2905741836204810101
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2905741836204810100}
+  m_LocalRotation: {x: 0, y: 0.7071068, z: 0, w: 0.7071068}
+  m_LocalPosition: {x: 0.11614, y: -0.25, z: 0}
+  m_LocalScale: {x: 0.164, y: 0.164, z: 0.18504}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 7221011379765375487}
+  m_RootOrder: 1
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!64 &2905741836204810102
+MeshCollider:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2905741836204810100}
+  m_Material: {fileID: 0}
+  m_IsTrigger: 0
+  m_Enabled: 1
+  serializedVersion: 4
+  m_Convex: 0
+  m_CookingOptions: 30
+  m_Mesh: {fileID: -8866702806410751908, guid: b3742fe5726aee84cb9d067be3423b22, type: 3}
+--- !u!114 &2905741836204810103
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 2905741836204810100}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 9292031b68cb53740b5f8a3cc6cbbfdc, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  holeData:
+    shape: {fileID: -8866702806410751908, guid: b3742fe5726aee84cb9d067be3423b22, type: 3}
+    depth: 0.18504
+    size: {x: 0.164, y: 0.164}
+    part: {fileID: 7221011379765375484}
+    position: {x: 0.11614, y: -0.25, z: 0}
+    rotation: {x: 0, y: 0.7071068, z: 0, w: 0.7071068}
+    forward: {x: 1, y: 0, z: 0}
+  holeType: 0
   detectors: []
   twoSided: 0
 --- !u!1 &7221011380131625252

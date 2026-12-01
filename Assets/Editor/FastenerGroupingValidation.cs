@@ -19,6 +19,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.LowLevel;
+using UnityEngine.UI;
 using InputEvent = Protobot.InputEvents.InputEvent;
 using Object = UnityEngine.Object;
 
@@ -57,6 +58,7 @@ namespace ProtobotEditorTools {
                 await CheckShaftRetention();
                 await CheckMotorShaftRetention();
                 await CheckHighStrengthCollarDrive();
+                await CheckPlateClearance();
                 EditorApplication.Exit(0);
             }
             catch (Exception exception) {
@@ -608,11 +610,12 @@ namespace ProtobotEditorTools {
                     Debug.Log($"Motor shaft retention {wattage}/{strength}: socket={shaft.holeDetector.holes.Contains(socket)}, " +
                         $"wall={shaft.holeDetector.holes.Contains(wallBore)}, clamp={shaft.holeDetector.holes.Contains(clamp)}; " +
                         $"fixed screw attachments: {PartIds(screw.GetComponent<Screw>().GetAttachedParts())}.");
-                    Require(shaft.holeDetector.holes.Contains(socket) && shaft.holeDetector.holes.Contains(wallBore) &&
+                    bool compatible = wattage != "5.5W" || strength != "High Strength";
+                    Require(shaft.holeDetector.holes.Contains(socket) == compatible && shaft.holeDetector.holes.Contains(wallBore) &&
                         shaft.holeDetector.holes.Contains(clamp) &&
                         new HashSet<GameObject>(screw.GetComponent<Screw>().GetAttachedParts() ?? new List<GameObject>()).SetEquals(fixedParts.Where(part => part != screw)),
                         "The catalog fixture must detect its socket, collar and wall, with the wall rigidly fastened to the motor.");
-                    if (wattage == "5.5W" && strength == "High Strength") {
+                    if (!compatible) {
                         Members(shaftBody, shaftBody, collar);
                         Members(collar, shaftBody, collar);
                         Members(motor.gameObject, fixedParts);
@@ -794,17 +797,50 @@ namespace ProtobotEditorTools {
                     if (variant == "High Strength") {
                         var thread = NearestHole(collar, collarCenter, HoleCollider.HoleType.Threaded);
                         var boltAxis = thread.transform.forward;
-                        var face = thread.transform.position + boltAxis * (thread.holeData.depth * .5f);
+                        var entry = collar.GetComponentsInChildren<HoleCollider>().Single(hole => hole.holeType == HoleCollider.HoleType.Normal);
+                        var face = entry.transform.position + boltAxis * (entry.holeData.depth * .5f);
+                        var collarSurface = collar.GetComponent<MeshCollider>();
+                        Require(collarSurface.Raycast(new Ray(face + axis * .09f + boltAxis, -boltAxis), out var skin, 2f) &&
+                            Mathf.Abs(Vector3.Dot(skin.point - face, boltAxis)) < .001f,
+                            "The clamping screw entry must open on the collar's exterior CAD face.");
+
+                        var clippedScrew = PartsManager.GeneratePart("SCRW-1/2in", face - boltAxis * .09616f,
+                            Quaternion.LookRotation(boltAxis, axis));
+                        await StepPhysics();
+                        Require(!clippedScrew.GetComponent<Screw>().CanFormConnection,
+                            "A screw embedded at the old collar origin still formed a joint.");
+                        Object.Destroy(clippedScrew);
+                        await StepPhysics();
+                        Aim(face, boltAxis, axis);
+                        var seatedScrew = Place("SCRW-1/2in");
+                        await StepPhysics();
+                        Require(Vector3.Distance(seatedScrew.transform.position, face) < .001f &&
+                            seatedScrew.GetComponent<Screw>().GetAttachedParts()?.Contains(collar) == true,
+                            "Normal screw placement did not seat at the outside of the catalog collar.");
+                        Object.Destroy(seatedScrew);
+                        await StepPhysics();
+
+                        var spacer = MakeCollarSleeve(face, Quaternion.LookRotation(boltAxis, axis));
+                        var spacerBore = NearestHole(spacer, face);
+                        var shoulder = face + boltAxis * spacerBore.holeData.depth;
                         var plate = PartsManager.GeneratePart("PLTE-3-3", face, Quaternion.LookRotation(boltAxis, axis));
                         var plateBore = NearestHole(plate, face);
                         plate.transform.rotation = Quaternion.FromToRotation(plateBore.transform.forward, boltAxis) * plate.transform.rotation;
-                        plate.transform.position += face + boltAxis * (plateBore.holeData.depth * .5f) - plateBore.transform.position;
-                        var screw = PartsManager.GeneratePart("SCRW-1/2in", face + boltAxis * plateBore.holeData.depth,
+                        plate.transform.position += shoulder + boltAxis * (plateBore.holeData.depth * .5f) - plateBore.transform.position;
+                        var outermost = collar.GetComponent<MeshFilter>().sharedMesh.vertices.Max(vertex =>
+                            Vector3.Dot(collar.transform.TransformPoint(vertex) - face, boltAxis));
+                        Require(Vector3.Dot(shoulder - face, boltAxis) > outermost, "The plate crosses the collar's outer envelope.");
+                        var screw = PartsManager.GeneratePart("SCRW-5/8in", shoulder + boltAxis * plateBore.holeData.depth,
                             Quaternion.LookRotation(boltAxis, axis));
                         await StepPhysics();
-                        Require(screw.GetComponent<Screw>().GetAttachedParts()?.ToHashSet().SetEquals(new[] { plate, collar }) == true,
-                            "The catalog follower plate must be fastened to the collar's threaded bore.");
-                        moving = moving.Append(plate).Append(screw).ToArray();
+                        Require(screw.GetComponent<Screw>().GetAttachedParts()?.ToHashSet().SetEquals(new[] { plate, spacer, collar }) == true,
+                            "The follower plate and sleeve must be fastened to the collar's threaded bore.");
+                        spacer.SetActive(false);
+                        await StepPhysics();
+                        Require(!plate.TryGetGroup(out List<GameObject> _), "A plate followed the screw across an unsupported gap.");
+                        spacer.SetActive(true);
+                        await StepPhysics();
+                        moving = moving.Append(plate).Append(spacer).Append(screw).ToArray();
                         Members(plate, moving);
                         Members(shaft.gameObject, moving);
                         CheckRotation(collar, shaft, moving, stationary);
@@ -922,6 +958,102 @@ namespace ProtobotEditorTools {
                         Vector3.Distance(start.position, part.transform.position) < .001f, "Tool 5 moved a stationary body: " + part.name);
                 }
                 tool.Cancel();
+            }
+        }
+
+        // The catalog collar has a narrow screw-head landing. Use a sleeve whose foot
+        // fits that landing and whose length holds the follower clear of the wider body.
+        internal static GameObject MakeCollarSleeve(Vector3 face, Quaternion rotation) {
+            const int sides = 32;
+            const float depth = .25f, inside = .086f, outside = .094f;
+            var vertices = new List<float>();
+            var triangles = new List<int>();
+            for (int ring = 0; ring < 4; ring++) for (int i = 0; i < sides; i++) {
+                float angle = i * (2 * Mathf.PI / sides);
+                float radius = ring % 2 == 0 ? inside : outside;
+                vertices.Add(radius * Mathf.Cos(angle));
+                vertices.Add(radius * Mathf.Sin(angle));
+                vertices.Add(ring < 2 ? -depth / 2 : depth / 2);
+            }
+            for (int i = 0; i < sides; i++) {
+                int next = (i + 1) % sides;
+                Quad(i, next, next + sides, i + sides);
+                Quad(i + 2 * sides, i + 3 * sides, next + 3 * sides, next + 2 * sides);
+                Quad(i, i + 2 * sides, next + 2 * sides, next);
+                Quad(i + sides, next + sides, next + 3 * sides, i + 3 * sides);
+            }
+            return CustomModel.Create(new CustomModelData { name = "Collar screw spacer sleeve", vertices = vertices.ToArray(),
+                triangles = triangles.ToArray(), mounts = new[] { new CustomMountData { qw = 1, diameter = 2 * inside, depth = depth, threaded = false } }
+            }, face + rotation * Vector3.forward * (depth * .5f), rotation);
+
+            void Quad(int a, int b, int c, int d) {
+                triangles.Add(a); triangles.Add(b); triangles.Add(c);
+                triangles.Add(a); triangles.Add(c); triangles.Add(d);
+            }
+        }
+
+        private static async Task CheckPlateClearance() {
+            var oldSimulation = Physics.simulationMode;
+            var builds = Object.FindFirstObjectByType<BuildsManager>();
+            var properties = Object.FindFirstObjectByType<AddPropertiesUI>();
+            var selection = Get<SelectionManager>(properties, "selectionManager");
+            var drill = Object.FindObjectsByType<Button>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+                .Single(button => button.name == "Drill HS Shaft Clearance Button");
+            var path = Path.Combine(Path.GetTempPath(), $"protobot-drilled-plate-{Guid.NewGuid():N}.pbb");
+            var marker = new GameObject("Drill validation selection", typeof(MeshFilter), typeof(HoleFace));
+            try {
+                Physics.simulationMode = SimulationMode.Script;
+                SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
+                await StepPhysics();
+                var plate = PartsManager.GeneratePart("PLTE-4-4", new Vector3(50, 45, 40), Quaternion.Euler(22, 18, 11));
+                var firstPoint = plate.transform.TransformPoint(new Vector3(.25f, .25f, 0));
+                var otherPoint = plate.transform.TransformPoint(new Vector3(-.25f, .25f, 0));
+                var shaft = PartsManager.GeneratePart("SHFT-High Strength-4", firstPoint, plate.transform.rotation).GetComponent<Shaft>();
+                var first = NearestHole(plate, firstPoint);
+                var offset = plate.transform.right * .14f;
+                var axis = plate.transform.forward;
+                await StepPhysics();
+                Require(!first.IsOccupiedBy(shaft.holeDetector) && Blocks(plate, firstPoint), "A stock square plate bore accepted a high-strength shaft.");
+                StateSystem.instance.ResetStates();
+                var stock = SceneBuild.ToBuildData();
+                var enlarged = Drill(first);
+                Require(!stock.CompareData(SceneBuild.ToBuildData()), "Drilling did not mark the build dirty.");
+                Require(Opened(enlarged, firstPoint) && Blocks(enlarged, otherPoint) &&
+                    NearestHole(enlarged, firstPoint).IsOccupiedBy(shaft.holeDetector), "The plate bore mesh and detector did not update together.");
+                var both = Drill(NearestHole(enlarged, otherPoint));
+                Require(Opened(both, firstPoint) && Opened(both, otherPoint), "Drilling a second hole erased the first one.");
+                StateSystem.instance.Undo();
+                Require(Opened(enlarged, firstPoint) && Blocks(enlarged, otherPoint), "Undo did not restore only the last plate hole.");
+                StateSystem.instance.Redo();
+                StateSystem.instance.Undo();
+
+                builds.buildPath = path;
+                Require(await (Task<bool>)Invoke(builds, "SaveAsync", false) && await builds.OpenPathAsync(path), "Could not reopen the drilled plate.");
+                await StepPhysics();
+                var loaded = PartsManager.FindLoadedObjects();
+                var loadedPlate = loaded.Single(body => body.GetComponent<SavedObject>().id == "PLTE-4-4");
+                var loadedShaft = loaded.Single(body => body.TryGetComponent<Shaft>(out _)).GetComponent<Shaft>();
+                Require(Opened(loadedPlate, firstPoint) && Blocks(loadedPlate, otherPoint) &&
+                    NearestHole(loadedPlate, firstPoint).IsOccupiedBy(loadedShaft.holeDetector), "The drilled plate lost its selected opening on reopen.");
+                Debug.Log("Drilled plate clearance passed: Main Edit command, actual circular opening, unchanged neighbor, shaft occupancy, individual hole edits, undo/redo and file reopen.");
+
+                bool Blocks(GameObject body, Vector3 point) => body.GetComponent<MeshCollider>()
+                    .Raycast(new Ray(point + offset + axis, -axis), out _, 2f);
+                bool Opened(GameObject body, Vector3 point) => !Blocks(body, point) &&
+                    NearestHole(body, point).holeData.shape == HoleShapes.instance.GetShapeMesh("circle") &&
+                    Mathf.Abs(NearestHole(body, point).holeData.size.x - .375f) < .001f;
+                GameObject Drill(HoleCollider hole) {
+                    selection.SetCurrent(new HoleSelection { gameObject = marker, holeFace = marker.GetComponent<HoleFace>(),
+                        holeData = hole.holeData, faceDirection = axis, individual = true }, true, true);
+                    drill.onClick.Invoke();
+                    return ((HoleSelection)selection.current).holeData.part;
+                }
+            }
+            finally {
+                selection.ClearCurrent(false, true, true);
+                Object.Destroy(marker);
+                Physics.simulationMode = oldSimulation;
+                if (File.Exists(path)) File.Delete(path);
             }
         }
 

@@ -10,6 +10,11 @@ namespace Protobot {
 
         public HoleData holeData;
 
+        // A recessed thread can be reached only through this exterior clearance bore.
+        [SerializeField] private HoleCollider screwEntry;
+        internal HoleCollider ScrewEntry => screwEntry;
+        internal Vector3 FrontFace => transform.position + transform.forward * WorldHalfDepth;
+
         // Authored mating faces can be shallower than the collider used for picking.
         internal float WorldHalfDepth => holeData.depth * .5f *
             transform.parent.TransformVector(transform.localRotation * Vector3.forward).magnitude;

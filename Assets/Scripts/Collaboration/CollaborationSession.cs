@@ -617,6 +617,14 @@ namespace Protobot {
             ObjectDuplicator.DiscardCopies(new List<GameObject> { replacement });
             _ = instance.ChangeParts(new[] { write }, dependencies: dependencies);
         }
+
+        internal static void SetPlateClearance(GameObject body, string state) {
+            if (!IsShared || !CanEdit || HasReservation) return;
+            var id = body.GetComponent<SavedObject>().ConnectionId;
+            var part = WireJson.Clone(instance.committed.parts.First(p => p.id == id));
+            part.state = state;
+            _ = instance.ChangeParts(new[] { part });
+        }
         // Frozen results from local-only tools use a scoped reservation, without broadcasting their private preview.
         public static Task<bool> CommitResolvedPosesAsync(Part[] writes, VersionRef[] dependencies, long expectedRevision) {
             if (!IsShared || !CanEdit || HasReservation) return Task.FromResult(false);

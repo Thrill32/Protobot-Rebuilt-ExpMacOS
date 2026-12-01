@@ -10,6 +10,17 @@ namespace Protobot {
 
         public override bool CanFormConnection => holeDetector.TargetHoleFound;
 
+        internal override bool AcceptsHole(HoleCollider hole) {
+            var entry = hole.ScrewEntry;
+            if (entry == null) return true;
+            var axis = entry.transform.forward;
+            var offset = transform.position - entry.FrontFace;
+            return Vector3.Dot(transform.forward, axis) > .9999f &&
+                Vector3.ProjectOnPlane(offset, axis).sqrMagnitude <= Shaft.SeatTolerance * Shaft.SeatTolerance &&
+                Vector3.Dot(offset, axis) >= -Shaft.SeatTolerance &&
+                Vector3.Dot(transform.position - hole.FrontFace, axis) < ScrewLength - Shaft.SeatTolerance;
+        }
+
         public override HoleDetector CreateHoleDetector() {
             var detector = HoleDetector.Create(transform, ScrewLength, HoleCollider.HoleType.Threaded);
             detector.transform.position -= (transform.forward * ScrewLength/2);
@@ -20,18 +31,32 @@ namespace Protobot {
                 var orderedHoles = holeDetector.GetOrderedHoles();
 
                 bool connect = false;
+                HoleCollider screwEntry = null;
+                float stackFace = 0;
 
                 List<GameObject> attachedParts = new List<GameObject>();
 
                 //iterate backwards through the ordered holes to find the lowest threaded hole
                 for (int i = orderedHoles.Count - 1; i >= 0; i--) {
-                    if (holeDetector.IsTargetHole(orderedHoles[i]))
+                    var hole = orderedHoles[i];
+                    if (holeDetector.IsTargetHole(hole) && AcceptsHole(hole)) {
                         connect = true;
+                        screwEntry ??= hole.ScrewEntry;
+                    }
 
-                    if (connect)
-                        attachedParts.Add(orderedHoles[i].holeData.part);
+                    if (!connect) continue;
+                    if (screwEntry != null && hole.holeData.part != screwEntry.holeData.part) {
+                        // The head clamps an uninterrupted stack against the outside of the jaw.
+                        float center = Vector3.Dot(hole.transform.position - screwEntry.FrontFace, screwEntry.transform.forward);
+                        float near = center - hole.WorldHalfDepth;
+                        if (near < -Shaft.SeatTolerance || near > stackFace + Shaft.SeatTolerance) continue;
+                        stackFace = Mathf.Max(stackFace, center + hole.WorldHalfDepth);
+                    }
+                    attachedParts.Add(hole.holeData.part);
                 }
 
+                if (screwEntry != null && Vector3.Dot(transform.position - screwEntry.FrontFace, screwEntry.transform.forward) >
+                    stackFace + Shaft.SeatTolerance) attachedParts.RemoveAll(part => part != screwEntry.holeData.part);
                 return attachedParts.Distinct().ToList();
 
             }

@@ -58,10 +58,14 @@ namespace Protobot {
         // Recreate the part through its normal generator, so holes, colliders,
         // detectors, part-list metadata and its saved ID all match its new shape.
         public static GameObject Replace(GameObject original, PartGenerator generator,
-            Vector3? holeAnchor = null, Vector3? localHole = null) {
-            var replacement = generator.Generate(original.transform.position, original.transform.rotation);
+            Vector3? holeAnchor = null, Vector3? localHole = null, string plateState = null) {
+            var saved = original.GetComponent<SavedObject>();
+            var state = plateState ?? saved.state;
+            var replacement = generator is PlatePartGenerator plate
+                ? plate.Generate(original.transform.position, original.transform.rotation, state)
+                : generator.Generate(original.transform.position, original.transform.rotation);
             if (replacement == null) return null;
-            replacement.GetComponent<SavedObject>().SetMirrored(original.GetComponent<SavedObject>().Mirrored);
+            replacement.GetComponent<SavedObject>().SetMirrored(saved.Mirrored);
             if (holeAnchor.HasValue && localHole.HasValue) {
                 var hole = replacement.GetComponentsInChildren<HoleCollider>()
                     .OrderBy(candidate => (replacement.transform.InverseTransformPoint(candidate.transform.position) - localHole.Value).sqrMagnitude)
@@ -76,9 +80,9 @@ namespace Protobot {
                     replacement.transform.SetPositionAndRotation(insertion.translation.Position, insertion.rotation.Orientation);
                 }
             }
-            replacement.GetComponent<SavedObject>().state = original.GetComponent<SavedObject>().state;
-            replacement.GetComponent<SavedObject>().ConnectionId = original.GetComponent<SavedObject>().ConnectionId;
-            if (original.GetComponent<SavedObject>().hasPaint)
+            replacement.GetComponent<SavedObject>().state = state;
+            replacement.GetComponent<SavedObject>().ConnectionId = saved.ConnectionId;
+            if (saved.hasPaint)
                 PartColors.ApplyPaint(replacement, PartColors.GetColor(original));
             else if (!PartColors.IsDefault(original) && original.TryGetComponent<Renderer>(out var oldRenderer) &&
                 replacement.TryGetComponent<Renderer>(out var newRenderer)) {

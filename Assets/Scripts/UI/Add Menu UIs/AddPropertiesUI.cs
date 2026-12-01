@@ -170,6 +170,27 @@ namespace Protobot.UI {
         public void UpdateParam1(string value) => UpdateParameter(0, value);
         public void UpdateParam2(string value) => UpdateParameter(1, value);
 
+        public void DrillHighStrengthClearance() {
+            if (placement.placing || KeyboardTransformTool.IsCapturingInput || ConnectTool.IsCapturingPoints) return;
+            if (selectionManager.current is not HoleSelection selected ||
+                !PlatePartGenerator.TryAddHighStrengthClearance(selected.holeData, out var state)) {
+                InteractionFeedback.Notify("Select an undrilled plate hole for HS shaft clearance.");
+                return;
+            }
+            var original = selected.holeData.part;
+            if (!original.activeInHierarchy || original.IsDeleted()) return;
+            Protobot.Simulation.SimulationTool.ExitForEdit();
+            if (CollaborationSession.IsShared) {
+                CollaborationSession.SetPlateClearance(original, state);
+                return;
+            }
+            if (!ConfigureFrom(original)) return;
+            var replacement = PartParameterEditing.Replace(original, generator, plateState: state);
+            if (replacement == null) return;
+            RecordReplacement(original, replacement, selected);
+            InteractionFeedback.Notify("Added a 0.375-inch HS shaft clearance hole.");
+        }
+
         private void UpdateParameter(int index, string value) {
             if (generator == null || (index == 1 && !generator.UsesTwoParams)) return;
             string before = generator.GetId();
@@ -200,12 +221,18 @@ namespace Protobot.UI {
             }
             var replacement = PartParameterEditing.Replace(old, generator, anchor, localHole);
             if (replacement == null) return;
+            RecordReplacement(old, replacement, previousSelection);
+        }
+
+        private void RecordReplacement(GameObject old, GameObject replacement, ISelection previousSelection) {
+            var hole = previousSelection as HoleSelection;
             ISelection nextSelection = new ObjectSelection { gameObject = replacement, individual = previousSelection?.individual ?? false };
             if (hole != null) {
+                var anchor = hole.holeData.position;
                 HoleCollider nearest = null;
                 float distance = float.PositiveInfinity;
                 foreach (var candidate in replacement.GetComponentsInChildren<HoleCollider>()) {
-                    float d = (candidate.transform.position - anchor.Value).sqrMagnitude;
+                    float d = (candidate.transform.position - anchor).sqrMagnitude;
                     if (d < distance) { nearest = candidate; distance = d; }
                 }
                 if (nearest != null) nextSelection = new HoleSelection {

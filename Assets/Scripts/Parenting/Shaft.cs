@@ -47,6 +47,7 @@ namespace Protobot {
             ? GetClamps(holeDetector.GetOrderedHoles()) : Enumerable.Empty<HoleCollider>();
 
         internal override bool AcceptsHole(HoleCollider hole) {
+            if (hole.holeType == HoleCollider.HoleType.Normal && IsHighStrength) return FitsBore(hole.holeData, true);
             if (hole.holeType != HoleCollider.HoleType.Clamp) return true;
             bool highStrength = IsHighStrength;
             bool highStrengthBore = hole.holeData.IsHighStrength();

@@ -257,7 +257,8 @@ namespace Protobot {
             }
         }
         private static bool RequiresReplacement(GameObject body, Part part) {
-            if (body.GetComponent<SavedObject>().id != part.catalogId) return true;
+            var saved = body.GetComponent<SavedObject>();
+            if (saved.id != part.catalogId || saved.nameId == "PLTE" && saved.state != part.state) return true;
             if (part.catalogId != CustomModel.PartId) return false;
             return CaptureAsset(body.GetComponent<CustomModel>().Snapshot()).hash != part.assetHash;
         }

@@ -3,6 +3,7 @@ using Protobot;
 using Protobot.Builds;
 using Protobot.InputEvents;
 using Protobot.SelectionSystem;
+using Protobot.UI;
 using TMPro;
 using UnityEditor;
 using UnityEditor.Events;
@@ -84,9 +85,15 @@ namespace ProtobotEditorTools {
             AddMenuButton(edit, buttonTemplate, "Copy Selection Button", "Copy Selected Parts (Cmd+C)", tool.CopySelected);
             AddMenuButton(edit, buttonTemplate, "Paste Selection Button", "Paste Parts (Cmd+V)", tool.Paste);
             file.sizeDelta = new Vector2(250, 180);
-            edit.sizeDelta = new Vector2(250, 60);
+            ConfigurePlateClearanceMenu(edit, buttonTemplate);
             EditorSceneManager.MarkSceneDirty(scene); EditorSceneManager.SaveScene(scene); AssetDatabase.SaveAssets();
             Debug.Log("Build transfers configured: selection Save As, placeable build import, cross-project clipboard, menus and Preferences.");
+        }
+
+        internal static void ConfigurePlateClearanceMenu(RectTransform edit, Button template) {
+            var properties = Object.FindFirstObjectByType<AddPropertiesUI>(FindObjectsInactive.Include);
+            AddMenuButton(edit, template, "Drill HS Shaft Clearance Button", "Drill HS Shaft Clearance", properties.DrillHighStrengthClearance);
+            edit.sizeDelta = new Vector2(250, 90);
         }
 
         private static Transform ConfigurePreferencesMenu(Transform selection) {

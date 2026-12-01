@@ -116,7 +116,7 @@ namespace Protobot.Builds {
         {
             GameObject generatedObject = objectData.IsCustomModel
                 ? CustomModel.Create(objectData.customModel, objectData.GetPos(), objectData.GetRot())
-                : PartsManager.GeneratePart(objectData.partId, objectData.GetPos(), objectData.GetRot());
+                : PartsManager.GeneratePart(objectData.partId, objectData.GetPos(), objectData.GetRot(), objectData.states);
             generatedObject.GetComponent<SavedObject>().ConnectionId = objectData.connectionId;
             generatedObject.GetComponent<SavedObject>().state = objectData.states;
             generatedObject.GetComponent<SavedObject>().SetMirrored(objectData.mirrored);

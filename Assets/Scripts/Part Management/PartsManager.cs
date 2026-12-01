@@ -21,7 +21,7 @@ namespace Protobot {
             return partTypes.FirstOrDefault(partType => partType.id == typeId);
         }
         
-        public static GameObject GeneratePart(string id, Vector3 pos, Quaternion rot) {
+        public static GameObject GeneratePart(string id, Vector3 pos, Quaternion rot, string state = null) {
             var partType = GetPartType(id);
             if (partType == null) return null;
             var gen = partType.GetComponent<PartGenerator>();
@@ -41,7 +41,7 @@ namespace Protobot {
             try {
                 gen.param1.value = first;
                 gen.param2.value = second;
-                return gen.Generate(pos, rot);
+                return gen is PlatePartGenerator plate ? plate.Generate(pos, rot, state) : gen.Generate(pos, rot);
             }
             finally {
                 gen.param1.value = previousParam1;
