@@ -23,6 +23,7 @@ namespace ProtobotEditorTools {
     public static class ScrewHardwareValidation {
         private const string SmokeKey = "Protobot.ScrewHardwareSmoke";
         private const string SetScrewId = "SCRW-Set Screw";
+        private const float SetScrewInset = 1f / 64f;
         private const string RivetId = "SCRW-Bearing Rivet";
         private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
         private static readonly string[] Sizes = { "1/4in", "3/8in", "1/2in", "5/8in", "3/4in", "7/8in",
@@ -129,8 +130,17 @@ namespace ProtobotEditorTools {
             var tip = setScrew.transform.TransformPoint(Vector3.forward * setBounds.min.z);
             Require(shaft.GetComponent<Collider>().Raycast(new Ray(setScrew.transform.position, -setScrew.transform.forward), out var contact, .3f),
                 "The set screw axis missed the shaft.");
-            Near(tip, contact.point, "Set screw cup stopped at the shaft face");
+            Near(tip, contact.point - setScrew.transform.forward * SetScrewInset, "Set screw cup inset");
             Require(setBounds.max.z > .104f && setBounds.max.z < .1042f, "The socket end has an incorrect offset from the collar.");
+            CheckGroup(setScrew, collar);
+            var insetPosition = setScrew.transform.position;
+            setScrew.transform.position += setScrew.transform.forward * SetScrewInset;
+            CheckGroup(setScrew, collar);
+            SetMarker(threaded, -threaded.transform.forward);
+            var movingSetScrew = new GameObjectPlacementData(setScrew, placement.transform, true);
+            Require(screwRule.TryGetDisplacement(movingSetScrew, out var movedScrew), "Move could not reseat a set screw.");
+            Near(movedScrew.translation.Position, insetPosition, "Move set screw seat");
+            setScrew.transform.position = insetPosition;
             CheckGroup(setScrew, collar);
 
             Pick(type, "Bearing Rivet");
@@ -244,7 +254,8 @@ namespace ProtobotEditorTools {
                 Invoke(placement, "Place");
                 var body = PartsManager.FindLoadedObjects().Single(part => !before.Contains(part));
                 Require(body.GetComponent<SavedObject>().id == id, "Placed the wrong type/size for " + id);
-                Near(body.transform.position, hole.transform.position + axis * (hole.holeData.depth * .5f), "Mounting face " + id);
+                float inset = id == SetScrewId ? SetScrewInset : 0f;
+                Near(body.transform.position, hole.transform.position + axis * (hole.holeData.depth * .5f - inset), "Mounting face " + id);
                 Near(body.transform.forward, axis, "Mounting axis " + id);
                 Near(body.transform.position, preview.translation.Position, "Preview position " + id);
                 Require(Quaternion.Angle(body.transform.rotation, preview.rotation.Orientation) < .05f, "Placement changed the preview rotation.");

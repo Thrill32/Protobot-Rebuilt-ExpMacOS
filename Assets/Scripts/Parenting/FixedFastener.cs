@@ -7,8 +7,9 @@ namespace Protobot {
         [SerializeField] private HoleCollider.HoleType targetType;
         [SerializeField] private float diameter;
         [SerializeField] private float engagementDepth;
+        [SerializeField, Min(0)] private float seatInset;
 
-        // Local zero is the mounting face. The socket or rivet cap faces +Z.
+        // The socket or rivet cap faces +Z. An inset moves local zero into the mounting face.
         private const float SeatTolerance = .002f;
         private const float FitTolerance = .004f;
 
@@ -32,6 +33,7 @@ namespace Protobot {
             float alignment = Vector3.Dot(face.direction, hole.transform.forward);
             if (Mathf.Abs(alignment) < .9999f || targetType == HoleCollider.HoleType.Threaded && alignment > 0) return false;
             seat = MoveTargeting.HoleFace(hole.holeData, face.direction);
+            seat.position -= seat.rotation * Vector3.forward * seatInset;
             return true;
         }
 
@@ -44,14 +46,15 @@ namespace Protobot {
             float entry = EntryDepth(hole.holeData);
             return Mathf.Abs(Vector3.Dot(transform.forward, hole.transform.forward)) > .9999f &&
                 Vector3.ProjectOnPlane(offset, transform.forward).sqrMagnitude <= SeatTolerance * SeatTolerance &&
-                entry >= -SeatTolerance && entry + hole.holeData.depth <= engagementDepth + SeatTolerance &&
+                entry >= -seatInset - SeatTolerance && entry + hole.holeData.depth <= engagementDepth + SeatTolerance &&
                 (targetType != HoleCollider.HoleType.Threaded ||
                     entry <= SeatTolerance && Vector3.Dot(transform.forward, hole.transform.forward) < 0);
         }
 
         public override HoleDetector CreateHoleDetector() {
-            var detector = HoleDetector.Create(transform, engagementDepth + 2 * SeatTolerance, targetType);
-            detector.transform.position -= transform.forward * (engagementDepth * .5f);
+            // Keep the thin collider at the opening within reach when the body seats inside it.
+            var detector = HoleDetector.Create(transform, engagementDepth + seatInset + 2 * SeatTolerance, targetType);
+            detector.transform.position += transform.forward * ((seatInset - engagementDepth) * .5f);
             return detector;
         }
 

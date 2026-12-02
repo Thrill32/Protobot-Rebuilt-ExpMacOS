@@ -2500,3 +2500,4 @@ MonoBehaviour:
   targetType: 1
   diameter: 0.164
   engagementDepth: 0.1459
+  seatInset: 0.015625

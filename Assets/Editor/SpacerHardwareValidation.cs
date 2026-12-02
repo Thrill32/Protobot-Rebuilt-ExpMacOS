@@ -81,7 +81,8 @@ namespace ProtobotEditorTools {
                 .Single(candidate => candidate.gameObject.activeSelf && candidate.partType?.id == "SPCR");
             var generator = row.partType.GetComponent<PartGenerator>();
             Require(generator.GetId() == "SPCR-Nylon-1/8in", "The runtime Spacer default changed.");
-            var nylon = generator.GetComponentsInChildren<PartData>().First(part => part.param1Value == "Nylon");
+            var nylon = AssetDatabase.LoadAssetAtPath<Material>("Assets/Materials/Nylon.mat");
+            var blackPlastic = AssetDatabase.LoadAssetAtPath<Material>("Assets/Materials/Black Plastic.mat");
             var legacyIds = CheckCatalog();
             var args = Environment.GetCommandLineArgs();
             int legacyArg = Array.IndexOf(args, "--spacer-legacy-build");
@@ -102,6 +103,8 @@ namespace ProtobotEditorTools {
                     Saved(body).id == $"SPCR-{part.param1Value}-{part.param2Value}");
                 Require(body.GetComponent<MeshFilter>().sharedMesh == variant.GetComponent<MeshFilter>().sharedMesh,
                     "An existing Spacer ID resolved to a different mesh.");
+                Require(variant.GetComponent<MeshRenderer>().sharedMaterial == (variant.param1Value == "Nylon" ? nylon : blackPlastic),
+                    "An existing Spacer type changed its default material.");
             }
 
             row.ToggleCurrent(true);
@@ -127,7 +130,6 @@ namespace ProtobotEditorTools {
             var plate = PartsManager.GeneratePart("PLTE-3-3", new Vector3(40, 41, 42), rotation);
             var holes = plate.GetComponentsInChildren<HoleCollider>();
             var mounted = new GameObject[NylonSizes.Length];
-            var nylonMaterial = nylon.GetComponent<MeshRenderer>().sharedMaterial;
             for (int i = 0; i < NylonSizes.Length; i++) {
                 size.value = i;
                 string id = $"SPCR-{NewType}-{NylonSizes[i]}";
@@ -159,7 +161,7 @@ namespace ProtobotEditorTools {
                 Near(body.transform.forward, axis, "Rotated bore axis");
                 var seat = center + axis * (target.holeData.depth * .5f);
                 Near(body.transform.TransformPoint(Vector3.back * length * .5f), seat, "Rotated mounting face");
-                CheckMesh(body, length, nylonMaterial);
+                CheckMesh(body, length, blackPlastic);
                 marker.gameObject.SetActive(false);
             }
             placement.CancelPlacement();
@@ -174,7 +176,7 @@ namespace ProtobotEditorTools {
                 original.IsDeleted(), "Changing the placed size lost identity or failed to replace the body.");
             Near(edited.transform.position, original.transform.position, "Centered editing pivot");
             Require(Quaternion.Angle(edited.transform.rotation, original.transform.rotation) < .02f, "Resizing changed the rotation.");
-            CheckMesh(edited, .25f, nylonMaterial);
+            CheckMesh(edited, .25f, blackPlastic);
             StateSystem.instance.Undo();
             Require(selection.current.gameObject == original && edited.IsDeleted(), "Undo did not restore the original size.");
             StateSystem.instance.Redo();
@@ -200,11 +202,12 @@ namespace ProtobotEditorTools {
             return legacy.SelectMany(variant => variant.Item2.Select(size => $"SPCR-{variant.Item1}-{size}")).ToArray();
         }
 
-        private static void CheckMesh(GameObject body, float length, Material nylon) {
+        private static void CheckMesh(GameObject body, float length, Material defaultMaterial) {
             var mesh = body.GetComponent<MeshFilter>().sharedMesh;
             var collider = body.GetComponent<MeshCollider>();
-            Require(mesh.isReadable && collider.sharedMesh == mesh && !collider.convex && !collider.isTrigger &&
-                body.GetComponent<MeshRenderer>().sharedMaterial == nylon, "Spacer lost its nylon material or hollow body collider.");
+            Require(mesh.isReadable && collider.sharedMesh == mesh && !collider.convex && !collider.isTrigger,
+                "Spacer lost its hollow body collider.");
+            Require(body.GetComponent<MeshRenderer>().sharedMaterial == defaultMaterial, "Spacer did not use its black default material.");
             Near(body.transform.localScale, Vector3.one, "Spacer body scale");
             CheckBounds(mesh.bounds, length);
             var hole = body.GetComponentsInChildren<HoleCollider>().Single();
@@ -255,7 +258,8 @@ namespace ProtobotEditorTools {
 
         private static async Task CheckReopen(BuildsManager manager) {
             var expected = PartsManager.FindLoadedObjects().Where(body => Saved(body).nameId == "SPCR").ToDictionary(body => Saved(body).ConnectionId,
-                body => (id: Saved(body).id, pose: new Pose(body.transform.position, body.transform.rotation), mesh: body.GetComponent<MeshFilter>().sharedMesh));
+                body => (id: Saved(body).id, pose: new Pose(body.transform.position, body.transform.rotation),
+                    mesh: body.GetComponent<MeshFilter>().sharedMesh, color: PartColors.GetColor(body)));
             string path = Path.Combine(Path.GetTempPath(), "Protobot spacers " + Guid.NewGuid().ToString("N") + ".pbb");
             try {
                 manager.buildPath = path;
@@ -268,6 +272,7 @@ namespace ProtobotEditorTools {
                         body.GetComponent<MeshFilter>().sharedMesh == prior.mesh, "Reopening changed a Spacer identity or mesh.");
                     Near(body.transform.position, prior.pose.position, "Reopened Spacer position");
                     Require(Quaternion.Angle(body.transform.rotation, prior.pose.rotation) < .02f, "Reopening changed a Spacer rotation.");
+                    Require(PartColors.GetColor(body) == prior.color, "Reopening changed a Spacer color.");
                 }
                 Require(expected.Count == 0, "Reopening lost a Spacer.");
             }
