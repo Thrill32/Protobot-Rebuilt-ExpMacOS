@@ -19,6 +19,7 @@ namespace Protobot.InputEvents {
         public static bool IsNoclipMovementCaptured { get; private set; }
 
         private bool prevPressStatus = false;
+        private bool wasRawPressed;
         private bool suppressedUntilRelease;
         private bool shortcutSuppressedUntilRelease;
 
@@ -51,18 +52,21 @@ namespace Protobot.InputEvents {
             if (RebindAction.Rebinding) return;
 
             IsPressed = IsRawPressed;
+            bool newlyPressed = IsPressed && !wasRawPressed;
+            wasRawPressed = IsPressed;
             bool shortcutAllowed = ShortcutPriority.Allows(this);
+            // Capture even when a composite chord consumed the underlying action's value.
+            // Otherwise releasing Command before C could fire the plain C action.
             if (!shortcutAllowed) shortcutSuppressedUntilRelease = true;
             else if (!IsPressed) shortcutSuppressedUntilRelease = false;
 
-            // Capture even when a composite chord consumed the underlying action's value.
-            // Otherwise releasing Command before C could fire the plain C action.
-            if (!shortcutAllowed || (Protobot.Tools.KeyboardTransformTool.IsEditingText() && UsesKeyboardBinding()) ||
-                !EscapeDeselect.AllowsInput(this) || !Protobot.Builds.BuildTransferTool.AllowsInput(this) || !CollaborationSession.AllowsInput(this))
-                suppressedUntilRelease = true;
-            else if (!IsPressed)
+            // A release clears the suppression even while a modal or pending edit owns input.
+            if (!IsPressed)
                 suppressedUntilRelease = false;
-            else if (!Protobot.Tools.KeyboardTransformTool.AllowsInput(this) || !CustomModelTool.AllowsInput(this))
+            else if (!shortcutAllowed || (Protobot.Tools.KeyboardTransformTool.IsEditingText() && UsesKeyboardBinding()) ||
+                !EscapeDeselect.AllowsInput(this) || !Protobot.Builds.BuildTransferTool.AllowsInput(this) ||
+                !CollaborationSession.AllowsInput(this, newlyPressed) || !Protobot.Tools.KeyboardTransformTool.AllowsInput(this) ||
+                !CustomModelTool.AllowsInput(this))
                 suppressedUntilRelease = true;
 
             if (suppressedUntilRelease)

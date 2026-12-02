@@ -432,6 +432,20 @@ namespace Protobot {
         }
 
         private static string FriendlyStatus(string value) => value switch {
+            "parts-reserved" => "Another edit is using one or more of these parts. Wait for it to finish, then try again.",
+            "lease-expired" or "lease-owner" or "lease-set-mismatch" => "This edit lost its reservation. Start the edit again to reserve the parts.",
+            "stale-entity" or "stale-chain" or "stale-document" or "missing-entity" => "The room changed while you were editing. Check the latest build and try again.",
+            "history-changed-by-another-participant" or "stale-history" => "Another participant changed parts or routes involved in this history entry.",
+            "nothing-to-undo" => "There is no shared edit to undo.",
+            "nothing-to-redo" => "There is no shared edit to redo.",
+            "viewer-read-only" => "You joined as a viewer. Rejoin with editor access to make changes.",
+            "reservation-part-limit" or "reservation-byte-limit" or "write-set-limit" => "This edit exceeds the room's selection or change limit. Reduce the selection and try again.",
+            "edit-byte-limit" => "The encoded edit exceeds this room's network size limit. Reduce the selection and try again.",
+            "document-limit" => "This edit would exceed the room's build limits. Reduce what the edit adds and try again.",
+            "alpha-history-limit" => "The room's retained edit history is full. Save the accepted build to continue in a new room.",
+            "asset-scene-quota" => "This build has too much instanced custom geometry. Reduce mesh detail or the number of custom-model copies.",
+            "event-stream-disconnected" => "The room connection was interrupted. Reconnect to synchronize the build.",
+            "server-rejected-request" => "The server refused the request. Check the room connection before trying again.",
             "geometry-limits-client-required" => "Update Protobot to join this room. Its custom-model limits exceed this player’s supported limits.",
             "saved-access-has-pending-edits" => "Saved access still has unresolved edits. Rejoin and check their outcomes before using Forget.",
             "room-replacement-client-required" => "This replaced room requires an updated collaboration client and its matching catalog before admission.",

@@ -131,7 +131,7 @@ namespace Protobot {
         internal bool ProbeConnected => client?.IsConnected == true;
 #endif
 
-        public static bool AllowsInput(InputEvent input) {
+        public static bool AllowsInput(InputEvent input, bool reportRefusal = false) {
             if (instance == null) return true;
             if (instance.panel || instance.busy) return false;
             if (!IsShared) return true;
@@ -146,15 +146,30 @@ namespace Protobot {
                 case "Simulation Chain Selected Sprockets": return CanEdit && !HasReservation;
                 // A held pointer must survive the asynchronous reservation wait; dragging starts only after the grant.
                 case "Tool Drag": return instance.client.IsConnected && instance.client.Participant.role != "viewer";
-                case "Grab Selection": case "Mirror Selection": case "Rotate Placement": case "Delete Selection": case "Place":
-                case "Grab Hole Snap": case "Duplicate": case "Pick Part": case "Copy Selection": case "Paste Selection":
-                case "Undo": case "Redo": case "Enable Transform Tool": case "Enable Move Tool": case "Enable Color Tool": case "Enable Connect Tool":
-                case "Place Selection": case "Import Build": case "Save Selected Parts As": case "Import Custom Model":
-                case "Add Custom Mounting Points": case "Change Mounting Depth": case "Recalibrate Mounting Grid": return CanEdit;
+                case "Grab Hole Snap": case "Duplicate": case "Pick Part": case "Copy Selection": case "Place":
+                case "Enable Transform Tool": case "Enable Move Tool": case "Enable Color Tool": case "Enable Connect Tool":
+                case "Save Selected Parts As": return CanEdit;
+                case "Grab Selection": case "Mirror Selection": case "Rotate Placement": case "Delete Selection": case "Paste Selection":
+                case "Undo": case "Redo": case "Place Selection": case "Import Build": case "Import Custom Model":
+                case "Add Custom Mounting Points": case "Change Mounting Depth": case "Recalibrate Mounting Grid":
                 case "Increase First Property": case "Decrease First Property": case "Increase Second Property": case "Decrease Second Property":
-                    return CanEdit;
+                    return EditInputAllowed(reportRefusal);
                 default: return false;
             }
+        }
+
+        private static bool EditInputAllowed(bool reportRefusal) {
+            if (CanEdit) return true;
+            if (reportRefusal) InteractionFeedback.Notify(instance.EditInputRefusal());
+            return false;
+        }
+
+        private string EditInputRefusal() {
+            if (!client.IsConnected) return client.PendingCount > 0 ? PendingEditMessage :
+                "Shared editing is paused. Reconnect to continue.";
+            if (client.Participant.role == "viewer") return FriendlyStatus("viewer-read-only");
+            if (reserving) return "Waiting for an edit reservation. Try again when it finishes.";
+            return "The previous edit is still being confirmed. Wait for it to finish, then try again.";
         }
 
         private void CancelTools() {
@@ -329,9 +344,9 @@ namespace Protobot {
             connected.Presence += update => { lock (queueGate) { latestPresence = update; presenceClient = connected; } };
             connected.Disconnected += reason => Enqueue(() => {
                 if (client != connected) return;
-                CancelTools(); CancelPose(); ClearGhosts(); status = reason == "server-stopping"
-                    ? FriendlyStatus(reason)
-                    : WireFailure.Code(new CollaborationException(reason));
+                CancelTools(); CancelPose(); ClearGhosts();
+                string code = WireFailure.Code(new CollaborationException(reason));
+                status = HasUnconfirmedEdit(code) ? PendingEditMessage : FriendlyStatus(code);
                 CollaborationScene.ApplyParts(committed.parts);
             });
             connected.PendingResolved += message => Enqueue(() => status = "Pending edit outcome checked. Reconnect to synchronize the accepted build.");
@@ -673,8 +688,10 @@ namespace Protobot {
                 if (client != connection || connection.ConnectionEpoch != epoch) return false;
                 var receipt = await connection.SubmitAsync(CreateTransaction(kind, writes, dependencies: expected, token: token, expectedRevision: expectedRevision));
                 if (client != connection || connection.ConnectionEpoch != epoch) return false;
-                if (receipt.accepted) lastSubmittedRevision = Math.Max(lastSubmittedRevision, receipt.revision);
-                status = receipt.accepted ? "Accepted revision " + receipt.revision : "Edit rejected: " + receipt.error;
+                if (receipt.accepted) {
+                    lastSubmittedRevision = Math.Max(lastSubmittedRevision, receipt.revision);
+                    status = "Accepted revision " + receipt.revision;
+                } else ReportEditRefusal(receipt);
                 return receipt.accepted;
             }
             catch (Exception error) { if (client == connection && connection.ConnectionEpoch == epoch) Report(error); return false; }
@@ -742,10 +759,11 @@ namespace Protobot {
                     chainDependencies: versions);
                 var receipt = await connection.SubmitAsync(tx);
                 if (client != connection || connection.ConnectionEpoch != epoch) return;
-                if (receipt.accepted) lastSubmittedRevision = Math.Max(lastSubmittedRevision, receipt.revision);
-                status = receipt.accepted ? label + (write != null ? " route saved" : " removed") + " at revision " + receipt.revision :
-                    label + " edit rejected: " + receipt.error;
-                InteractionFeedback.Notify(status);
+                if (receipt.accepted) {
+                    lastSubmittedRevision = Math.Max(lastSubmittedRevision, receipt.revision);
+                    status = label + (write != null ? " route saved" : " removed") + " at revision " + receipt.revision;
+                    InteractionFeedback.Notify(status);
+                } else ReportEditRefusal(receipt);
             }
             catch (Exception error) { if (client == connection && connection.ConnectionEpoch == epoch) Report(error); }
             finally { if (token != null) { try { await connection.ReleaseAsync(token); } catch { } } if (client == connection && connection.ConnectionEpoch == epoch) submitting = false; }
@@ -773,7 +791,7 @@ namespace Protobot {
                 var receipt = await connection.SubmitAsync(tx);
                 if (client != connection || connection.ConnectionEpoch != epoch) return;
                 if (receipt.accepted) lastSubmittedRevision = Math.Max(lastSubmittedRevision, receipt.revision);
-                if (!receipt.accepted) { status = receipt.error; await Release(reservation.token); }
+                if (!receipt.accepted) ReportEditRefusal(receipt);
             }
             catch (Exception error) { if (client == connection && connection.ConnectionEpoch == epoch) Report(error); }
             finally { if (token != null) { try { await connection.ReleaseAsync(token); } catch { } } if (client == connection && connection.ConnectionEpoch == epoch) submitting = false; }
@@ -796,8 +814,8 @@ namespace Protobot {
                 if (client != connection || connection.ConnectionEpoch != epoch) return false;
                 if (receipt.accepted) lastSubmittedRevision = Math.Max(lastSubmittedRevision, receipt.revision);
                 if (!receipt.accepted) {
-                    selectAfterApply.Remove(transaction.operationId); status = "Edit rejected: " + receipt.error;
-                    InteractionFeedback.Notify(status);
+                    selectAfterApply.Remove(transaction.operationId);
+                    ReportEditRefusal(receipt);
                     rejected?.Invoke(); CollaborationScene.ApplyParts(committed.parts.Where(p => reserved.Contains(p.id)));
                     return false;
                 }
@@ -966,33 +984,56 @@ namespace Protobot {
                 remaining += $" This budget has {Math.Max(0, detail.limit - detail.used):N0} bytes available.";
             return $"This change needs {detail.addition:N0} bytes. The limit is {detail.limit:N0} {budget}." + remaining;
         }
-        private void Report(Exception error) { AdmissionFeedback(error); status = error is CollaborationException known ? known.GeometryDetail != null ? DescribeGeometryLimit(known) : known.Code switch {
-            "connection-attempt-timeout" => "The connection attempt reached its three-minute limit. Accepted content, known membership and pending outcomes are kept. Retry explicitly when ready.",
-            "safe-retry-exhausted" => "Safe connection attempts exhausted. Check the network or server, then retry explicitly. Accepted content and pending outcomes are kept.",
-            "room-full" => "The room is full (10 active participants or 1,000 retained memberships). Ask the owner to check usage, then retry explicitly.",
-            "join-rate-limit" => "The room has reached its admission rate limit (60 requests per minute). Wait for the cooldown, then retry explicitly.",
-            "short-polling-unavailable" => "This helper does not support short polling. Use an existing transport or update the helper with the matching release and catalog.",
-            "asset-unused-quota" => "The room's unused upload budget is full. Reuse an uploaded model or start a new room.",
-            "asset-room-quota" or "asset-client-quota" or "asset-materialization-quota" => "The room's custom geometry budget is full. Save your accepted build before starting a new room.",
-            "asset-byte-limit" or "local-serialization-limit" => $"This model exceeds the shared room's {CustomGeometryByteLimit:N0}-byte encoded model limit. Source file size can differ.",
-            "edit-byte-limit" => "The encoded edit exceeds this room's network size limit. Reduce the selection and try again.",
-            "geometry-limits-client-required" => "Update Protobot to join this room. Its custom-model limits exceed this player’s supported limits.",
-            "geometry-limits-unsupported" => "This server advertises unsupported model limits. Update the player and collaboration server together.",
-            "appearance-client-required" => "Update this player to join a server that preserves imported model appearance.",
-            "appearance-helper-required" => "Update the collaboration server to share models with imported colors or textures.",
-            "appearance-version-unsupported" => "This model uses an unsupported appearance format.",
-            "appearance-texture-dimensions" => "Diffuse PNG and JPEG images must be between 1 and 2048 pixels on each side.",
-            "appearance-texture-budget" => "Diffuse images exceed the 16 MiB decoded RGB budget.",
-            "asset-scene-quota" => "This build has too much instanced custom geometry. Reduce mesh detail or the number of custom-model copies.",
-            "room-not-found" => "That room ID is not registered on this server. Check the invitation's room ID.",
-            "room-unavailable" or "room-storage-failed-restart-required" => "This room is unavailable. Ask the server operator to inspect its status and recovery data.",
-            "server-geometry-quota" => "The server's shared geometry budget is full. Ask the operator to check room usage.",
-            "server-transfer-busy" => "The server is transferring models for other rooms. Retry when a slot is available.",
-            "room-request-limit" or "room-event-limit" or "server-request-limit" or "server-event-limit" => "The room or server has reached its connection limit. Close extra sessions and retry.",
-            "asset-transfer-busy" => "Another model is transferring. Retry when it finishes.",
-            "missing-asset" or "asset-hash-mismatch" => "Custom geometry is missing or damaged. Reconnect to synchronize; ask the host to check recovery if it persists.",
-            _ => FriendlyStatus(WireFailure.Code(error))
-        } : FriendlyStatus(WireFailure.Code(error)); InteractionFeedback.Notify(status); Debug.LogWarning("Collaboration: " + status); }
+        private const string PendingEditMessage = "The connection was interrupted before the edit was confirmed. Reconnect to check whether the room accepted it.";
+
+        private bool HasUnconfirmedEdit(string code) => client?.IsConnected == false && client.PendingCount > 0 &&
+            code is not ("server-stopping" or "membership-revoked" or "room-replaced");
+
+        private void ReportEditRefusal(Receipt receipt) {
+            string code = WireFailure.Code(receipt.error) ?? "server-rejected-request";
+            status = FriendlyStatus(code);
+            InteractionFeedback.Notify(status);
+            Debug.LogWarning($"Collaboration edit refused ({code}): {status}");
+        }
+
+        private void Report(Exception error) {
+            AdmissionFeedback(error);
+            string code = WireFailure.Code(error);
+            if (HasUnconfirmedEdit(code)) status = PendingEditMessage;
+            else if (error is CollaborationException known) status = DescribeCollaborationError(known, code);
+            else status = FriendlyStatus(code);
+            InteractionFeedback.Notify(status);
+            Debug.LogWarning("Collaboration: " + status);
+        }
+
+        private static string DescribeCollaborationError(CollaborationException error, string safeCode) {
+            if (error.GeometryDetail != null) return DescribeGeometryLimit(error);
+            return error.Code switch {
+                "connection-attempt-timeout" => "The connection attempt reached its three-minute limit. Accepted content, known membership and pending outcomes are kept. Retry explicitly when ready.",
+                "safe-retry-exhausted" => "Safe connection attempts exhausted. Check the network or server, then retry explicitly. Accepted content and pending outcomes are kept.",
+                "room-full" => "The room is full (10 active participants or 1,000 retained memberships). Ask the owner to check usage, then retry explicitly.",
+                "join-rate-limit" => "The room has reached its admission rate limit (60 requests per minute). Wait for the cooldown, then retry explicitly.",
+                "short-polling-unavailable" => "This helper does not support short polling. Use an existing transport or update the helper with the matching release and catalog.",
+                "asset-unused-quota" => "The room's unused upload budget is full. Reuse an uploaded model or start a new room.",
+                "asset-room-quota" or "asset-client-quota" or "asset-materialization-quota" => "The room's custom geometry budget is full. Save your accepted build before starting a new room.",
+                "asset-byte-limit" or "local-serialization-limit" => $"This model exceeds the shared room's {CustomGeometryByteLimit:N0}-byte encoded model limit. Source file size can differ.",
+                "geometry-limits-client-required" => "Update Protobot to join this room. Its custom-model limits exceed this player’s supported limits.",
+                "geometry-limits-unsupported" => "This server advertises unsupported model limits. Update the player and collaboration server together.",
+                "appearance-client-required" => "Update this player to join a server that preserves imported model appearance.",
+                "appearance-helper-required" => "Update the collaboration server to share models with imported colors or textures.",
+                "appearance-version-unsupported" => "This model uses an unsupported appearance format.",
+                "appearance-texture-dimensions" => "Diffuse PNG and JPEG images must be between 1 and 2048 pixels on each side.",
+                "appearance-texture-budget" => "Diffuse images exceed the 16 MiB decoded RGB budget.",
+                "room-not-found" => "That room ID is not registered on this server. Check the invitation's room ID.",
+                "room-unavailable" or "room-storage-failed-restart-required" => "This room is unavailable. Ask the server operator to inspect its status and recovery data.",
+                "server-geometry-quota" => "The server's shared geometry budget is full. Ask the operator to check room usage.",
+                "server-transfer-busy" => "The server is transferring models for other rooms. Retry when a slot is available.",
+                "room-request-limit" or "room-event-limit" or "server-request-limit" or "server-event-limit" => "The room or server has reached its connection limit. Close extra sessions and retry.",
+                "asset-transfer-busy" => "Another model is transferring. Retry when it finishes.",
+                "missing-asset" or "asset-hash-mismatch" => "Custom geometry is missing or damaged. Reconnect to synchronize; ask the host to check recovery if it persists.",
+                _ => FriendlyStatus(safeCode)
+            };
+        }
         private void OnQuitting() { closing = true; CancelDirectory(); CancelRoomOperation(); ClearRoomKeys(); CancelDiagnosticExport(); CancelConnection(); connectionTest?.Cancel(); connectionAttempt?.Candidate?.Dispose(); host?.Dispose(); client?.Dispose(); }
         private void OnDestroy() { OnQuitting(); Application.quitting -= OnQuitting; ClearGhosts(); DisposeUI(); if (instance == this) instance = null; }
     }

@@ -412,10 +412,14 @@ namespace ProtobotEditorTools {
             var accepted = await peer.SubmitAsync(peer.CreateTransaction("SetPoses", new[] { remote }, lease: reserved.token));
             await Until(() => Document().revision == accepted.revision);
             CollaborationSession.PlaceCatalog(PartsManager.GeneratePart("PLTE-3-3", Vector3.one * 80, Quaternion.identity), staleTarget);
-            await Until(() => !CollaborationSession.HasPending && Get<string>(session, "status").StartsWith("Edit rejected:"));
+            await Until(() => !CollaborationSession.HasPending);
+            Require(Get<string>(session, "status") == "The room changed while you were editing. Check the latest build and try again.",
+                "Stale target placement did not explain that the room changed.");
             Require(Document().revision == accepted.revision && PartsManager.FindLoadedObjects().Count == count, "Stale target placement changed accepted geometry.");
             Protobot.StateSystems.StateSystem.instance.Undo();
-            await Until(() => !CollaborationSession.HasPending && Get<string>(session, "status").Contains("history-changed-by-another-participant"));
+            await Until(() => !CollaborationSession.HasPending);
+            Require(Get<string>(session, "status") == "Another participant changed parts or routes involved in this history entry.",
+                "Refused undo did not explain that another participant changed its scope.");
             Require(Document().revision == accepted.revision && Math.Abs(Body().transform.position.y - remote.position[1]) < .001, "Personal undo overwrote a remote edit.");
             selection.SetCurrent(new ObjectSelection { gameObject = Body(), individual = true }, true, true);
             Debug.Log("Collaboration tool validation passed: paint/Default, parameter replacement/selection, personal history, G-to-H, Move, pointer handle/early release, Connect, Alt copies, P, clipboard/build import, custom geometry/import/dedup/history and stale conflict refusal.");

@@ -24,7 +24,17 @@ namespace ProtobotEditorTools {
         private static int frames;
 
         public static void Smoke() {
+            OpenMain("large");
+        }
+
+        public static void EditRefusalSmoke() {
+            CollaborationSetup.ExportCatalog();
+            OpenMain("refusal");
+        }
+
+        private static void OpenMain(string scenario) {
             EditorSceneManager.OpenScene("Assets/Scenes/Main.unity", OpenSceneMode.Single);
+            SessionState.SetString(Key + ".Scenario", scenario);
             SessionState.SetBool(Key, true);
             EditorApplication.EnterPlaymode();
         }
@@ -50,7 +60,8 @@ namespace ProtobotEditorTools {
             EditorApplication.update -= Tick;
             SessionState.SetBool(Key, false);
             try {
-                await Check();
+                if (SessionState.GetString(Key + ".Scenario", "large") == "refusal") await CollaborationEditRefusalProbe.RunAsync();
+                else await Check();
                 EditorApplication.Exit(0);
             }
             catch (Exception error) { Debug.LogException(error); EditorApplication.Exit(1); }

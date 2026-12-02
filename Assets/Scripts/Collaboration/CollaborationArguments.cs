@@ -8,7 +8,11 @@ using UnityEngine;
 
 namespace Protobot {
     public static class CollaborationArguments {
-        private static readonly string[] ValueOptions = { "--collab-profile", "--collab-catalog", "--collab-name", "--collab-join", "--collab-server", "--collab-room", "--collab-transport", "--collab-network-route", "--collab-probe", "--collab-test-results" };
+        private static readonly string[] ValueOptions = { "--collab-profile", "--collab-catalog", "--collab-name", "--collab-join", "--collab-server", "--collab-room", "--collab-transport", "--collab-network-route", "--collab-probe", "--collab-test-results",
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            "--edit-refusal-build", "--edit-refusal-helper",
+#endif
+        };
         private static readonly Dictionary<string, string> values = Parse();
         public static string Get(string option, string fallback = null) => values.TryGetValue(option, out var value) ? value : fallback;
         public static IEnumerable<string> StartupFiles {

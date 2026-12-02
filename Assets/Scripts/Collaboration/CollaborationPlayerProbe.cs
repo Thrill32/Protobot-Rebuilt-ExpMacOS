@@ -3,6 +3,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using Protobot.Builds;
 using Protobot.Collaboration;
 using UnityEngine;
 
@@ -18,7 +19,14 @@ namespace Protobot {
         public static async Task RunAsync(CollaborationSession session) {
             string output = CollaborationArguments.Get("--collab-test-results");
             if (string.IsNullOrEmpty(output)) return;
+            bool editRefusal = CollaborationArguments.Get("--collab-probe") == "edit-refusal";
             try {
+                if (editRefusal) {
+                    var result = await CollaborationEditRefusalProbe.RunAsync();
+                    Write(output, new Report { passed = true, parts = result.parts, revision = result.revision, transport = result.transport });
+                    UnityEngine.Object.FindFirstObjectByType<BuildsManager>().Quit();
+                    return;
+                }
                 if (CollaborationArguments.Get("--collab-probe") == "custom-model" || CollaborationArguments.Get("--collab-probe") == "editor-replacement") {
                     await session.RunCustomModelProbeAsync(output); return;
                 }
@@ -47,7 +55,11 @@ namespace Protobot {
                 Require(CollaborationSession.SaveSnapshot().parts.Length == 2, "Wrong accepted save snapshot.");
                 Write(output, new Report { passed = true, hash = DocumentModel.Hash(document), transport = session.ProbeTransport, revision = document.revision, parts = document.parts.Length });
             }
-            catch (Exception error) { Write(output, new Report { error = error.Message }); Debug.LogException(error); }
+            catch (Exception error) {
+                Write(output, new Report { error = editRefusal ? "edit-refusal-validation-failed" : error.Message });
+                Debug.LogException(error);
+                if (editRefusal) Application.Quit(1);
+            }
         }
         private static async Task Until(Func<bool> condition) {
             var watch = System.Diagnostics.Stopwatch.StartNew();
