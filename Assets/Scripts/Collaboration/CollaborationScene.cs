@@ -41,6 +41,17 @@ namespace Protobot {
             return CapturePose(body, Protobot.Simulation.SimulationTool.SavedPose(body), version);
         }
         public static Part CaptureLive(GameObject body) => CapturePose(body, new Pose(body.transform.position, body.transform.rotation), 0);
+        internal static Part PredictPose(GameObject body, Part accepted) {
+            var part = CapturePreview(body, new Pose(body.transform.position, body.transform.rotation), compact: true);
+            part.catalogId = accepted.catalogId;
+            part.state = accepted.state;
+            part.color = accepted.color;
+            part.hasPaint = accepted.hasPaint;
+            part.mirrored = accepted.mirrored;
+            part.assetHash = accepted.assetHash;
+            part.mounts = accepted.mounts;
+            return part;
+        }
         internal static Part CapturePreview(GameObject body, Pose pose, bool compact) => compact
             ? new Part {
                 id = body.GetComponent<SavedObject>().ConnectionId,
@@ -144,7 +155,7 @@ namespace Protobot {
                 }).ToArray() };
         }
         public static BuildData ToBuild(Document document) {
-            var local = SceneBuild.ToBuildData();
+            var local = SceneBuild.ToBuildData(Array.Empty<GameObject>());
             local.parts = document.parts.Select(part => ToObjectData(part, DocumentModel.Assets(document))).ToArray();
             var routes = DocumentModel.Chains(document);
             local.chains = routes.Where(c => c.rope == null).Select(c => new ChainData { id = c.id, members = c.members.ToArray(),
@@ -207,15 +218,8 @@ namespace Protobot {
                     new MultiSelection(null, selected) { individual = selection.individual }, true, bypassResponseSelectors: true);
             }
             if (reflected) HoleDetector.RefreshMirroredParts(updated.ToArray(), detectors);
-            else {
-                Physics.SyncTransforms();
-                foreach (var body in updated) HoleDetector.RefreshPart(body, detectors);
-                foreach (var detector in detectors) if (detector != null && detector.isActiveAndEnabled) detector.RefreshOverlaps();
-            }
-            foreach (var manager in UnityEngine.Object.FindObjectsByType<SelectionManager>(FindObjectsSortMode.None))
-                if (manager.current is MultiSelection multi && multi.pivot != null && BuildTransfer.SelectedBodies(multi)
-                    .Any(b => edit.transaction.writes.Any(p => p.id == b.GetComponent<SavedObject>().ConnectionId))) multi.pivot.Center();
-            foreach (var outlines in UnityEngine.Object.FindObjectsByType<GroupOutlineSelectionResponse>(FindObjectsSortMode.None)) { outlines.ClearDisplay(); outlines.SetSelectionDisplay(); }
+            else RefreshConnections(updated, detectors);
+            RefreshSelection(edit.transaction.writes.Select(part => part.id).ToHashSet());
             UnityEngine.Object.FindFirstObjectByType<PartListOutput>()?.CalculatePartsList();
             if (DocumentModel.ChainWrites(edit.transaction).Length > 0 || DocumentModel.ChainDeletes(edit.transaction).Length > 0) {
                 Simulation.ChainLoop.ApplyRecords(DocumentModel.Chains(accepted));
@@ -226,6 +230,29 @@ namespace Protobot {
             var bodies = PartsManager.FindLoadedObjects().ToDictionary(b => b.GetComponent<SavedObject>().ConnectionId);
             foreach (var part in parts) if (bodies.TryGetValue(part.id, out var body)) SetPose(body, part);
             Physics.SyncTransforms();
+        }
+        internal static void RestorePoses(IEnumerable<Part> accepted) {
+            var poses = accepted.ToDictionary(part => part.id);
+            var bodies = PartsManager.FindLoadedObjects().Where(body => poses.ContainsKey(body.GetComponent<SavedObject>().ConnectionId)).ToArray();
+            var detectors = HoleDetector.GetAffectedDetectors(bodies);
+            foreach (var body in bodies) SetPose(body, poses[body.GetComponent<SavedObject>().ConnectionId]);
+            RefreshConnections(bodies, detectors);
+            RefreshSelection(poses.Keys.ToHashSet());
+        }
+
+        private static void RefreshConnections(IEnumerable<GameObject> bodies, HashSet<HoleDetector> detectors) {
+            Physics.SyncTransforms();
+            foreach (var body in bodies) HoleDetector.RefreshPart(body, detectors);
+            foreach (var detector in detectors) if (detector != null && detector.isActiveAndEnabled) detector.RefreshOverlaps();
+        }
+
+        private static void RefreshSelection(HashSet<string> changed) {
+            foreach (var manager in UnityEngine.Object.FindObjectsByType<SelectionManager>(FindObjectsSortMode.None))
+                if (manager.current is MultiSelection multi && multi.pivot != null && BuildTransfer.SelectedBodies(multi)
+                    .Any(body => changed.Contains(body.GetComponent<SavedObject>().ConnectionId))) multi.pivot.Center();
+            foreach (var outlines in UnityEngine.Object.FindObjectsByType<GroupOutlineSelectionResponse>(FindObjectsSortMode.None)) {
+                outlines.ClearDisplay(); outlines.SetSelectionDisplay();
+            }
         }
         public static void ApplyCustomMounts(IEnumerable<Part> parts) {
             var layouts = (parts ?? Enumerable.Empty<Part>()).ToArray();

@@ -194,9 +194,8 @@ namespace Protobot.Collaboration {
                 for (int i = 0; i < unresolved.Length; i++) {
                     Check(); DiagnosticProgress(new ConnectionProgress(ConnectionStage.RecoveringEdits, i, unresolved.Length), progress);
                     string operation = unresolved[i];
-                    var receipt = await Get<Receipt>("receipt?operationId=" + Uri.EscapeDataString(operation) +
-                        (SupportsRoomReplacement && unresolvedGeneration != null ? "&generation=" + Uri.EscapeDataString(unresolvedGeneration) : ""), cancellation).ConfigureAwait(false);
-                    string message = receipt.accepted ? "Recovered accepted edit at revision " + receipt.revision : WireFailure.Code(receipt.error) ?? "Edit was not accepted; retry explicitly.";
+                    var receipt = await ReadReceiptAsync(operation, unresolvedGeneration, cancellation).ConfigureAwait(false);
+                    string message = receipt.accepted ? "Recovered accepted edit at revision " + receipt.revision : receipt.error ?? "Edit was not accepted; retry explicitly.";
                     if (receipt.accepted && unresolvedGeneration != joined.document.generation) message += ". Its content was superseded by room replacement.";
                     recovery.Add(message);
                 }
@@ -321,7 +320,15 @@ namespace Protobot.Collaboration {
 
         public bool SupportsMirror { get; private set; }
 
-        public async Task<Receipt> SubmitAsync(Transaction transaction, CancellationToken cancellation = default) {
+        public Task<Receipt> SubmitAsync(Transaction transaction, CancellationToken cancellation = default) =>
+            SubmitCoreAsync(transaction, false, cancellation);
+
+        public Task<Receipt> SubmitWithReceiptRecoveryAsync(Transaction transaction, CancellationToken cancellation = default) =>
+            SubmitCoreAsync(transaction, true, cancellation);
+
+        public bool HasPendingOperation(string operationId) { lock (gate) return pending.Contains(operationId); }
+
+        private async Task<Receipt> SubmitCoreAsync(Transaction transaction, bool recoverReply, CancellationToken cancellation) {
             DocumentModel.Require(IsConnected, IsMembershipRevoked ? "membership-revoked" : "disconnected");
             DocumentModel.Require(SupportsMirror || (transaction.kind != "MirrorParts" && transaction.kind != "MirrorAndCopy" &&
                 !(transaction.writes ?? Array.Empty<Part>()).Any(part => part?.mirrored == true)), "mirror-server-required");
@@ -338,12 +345,34 @@ namespace Protobot.Collaboration {
                     if (pending.Count == 0) pendingGeneration = document.generation;
                     pending.Add(operationId); SaveRecovery();
                 }
-                var receipt = await Request<Receipt>(HttpMethod.Post, new Uri(endpoint, "rooms/" + room + "/commit"), payload, cancellation).ConfigureAwait(false);
+                Receipt receipt;
+                try {
+                    receipt = await Request<Receipt>(HttpMethod.Post, new Uri(endpoint, "rooms/" + room + "/commit"), payload, cancellation,
+                        preserveConnectionOnTransportError: recoverReply).ConfigureAwait(false);
+                    DocumentModel.Require(receipt?.operationId == operationId, "invalid-receipt");
+                }
+                catch (CollaborationException error) when (recoverReply && error.HttpStatusCode is >= 400 and < 500 and not 408 &&
+                    WireFailure.Code(error.Code) != "server-rejected-request") {
+                    // The helper can reject a request before it reaches the receipt journal.
+                    receipt = new Receipt { operationId = operationId, error = error.Code };
+                }
+                catch when (recoverReply && IsConnected && ConnectionEpoch == epoch && !cancellation.IsCancellationRequested) {
+                    receipt = await ReadReceiptAsync(operationId, generation, cancellation).ConfigureAwait(false);
+                    // A missing receipt can race the original request. Keep its ID for reconnect.
+                    DocumentModel.Require(receipt.accepted || receipt.error != null, "edit-outcome-unknown");
+                }
                 if (receipt.accepted) await WaitForRevisionAsync(receipt.revision, cancellation).ConfigureAwait(false);
                 lock (gate) { pending.Remove(operationId); if (pending.Count == 0) pendingGeneration = null; SaveRecovery(); }
                 return receipt;
             }
             catch { if (ConnectionEpoch == epoch) Freeze("Connection interrupted; pending outcome must be resolved by reconnecting."); throw; }
+        }
+
+        private async Task<Receipt> ReadReceiptAsync(string operationId, string generation, CancellationToken cancellation) {
+            var receipt = await Get<Receipt>("receipt?operationId=" + Uri.EscapeDataString(operationId) +
+                (SupportsRoomReplacement && generation != null ? "&generation=" + Uri.EscapeDataString(generation) : ""), cancellation).ConfigureAwait(false);
+            DocumentModel.Require(receipt?.operationId == operationId, "invalid-receipt");
+            return receipt;
         }
 
         public Task<LeaseResponse> ReserveAsync(string[] ids, string lease = null, CancellationToken cancellation = default) {
@@ -490,7 +519,8 @@ namespace Protobot.Collaboration {
         private Uri EventUri() { lock (gate) return new Uri(endpoint, "rooms/" + room + "/events?after=" + document.revision + "&transient=" + transient + (Transport == CollaborationTransport.ShortPolling ? "&wait=0" : "")); }
         private Task<T> Get<T>(string action, CancellationToken cancellation) => Request<T>(HttpMethod.Get, new Uri(endpoint, "rooms/" + room + "/" + action), null, cancellation);
         private Task<TOut> Post<TIn, TOut>(string action, TIn value, CancellationToken cancellation, int timeoutMilliseconds = 30000) => Request<TOut>(HttpMethod.Post, new Uri(endpoint, "rooms/" + room + "/" + action), WireJson.Encode(value), cancellation, timeoutMilliseconds);
-        private async Task<T> Request<T>(HttpMethod method, Uri uri, byte[] content, CancellationToken cancellation, int timeoutMilliseconds = 30000) {
+        private async Task<T> Request<T>(HttpMethod method, Uri uri, byte[] content, CancellationToken cancellation, int timeoutMilliseconds = 30000,
+            bool preserveConnectionOnTransportError = false) {
             long epoch = ConnectionEpoch;
             var connectionCancellation = uri.AbsolutePath.EndsWith("/leave", StringComparison.Ordinal) ? CancellationToken.None : lifetime?.Token ?? CancellationToken.None;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation, connectionCancellation);
@@ -515,14 +545,15 @@ namespace Protobot.Collaboration {
                             throw rejection;
                         }
                         var value = WireJson.Decode<T>(bytes);
-                        if (value is Receipt receipt) receipt.error = WireFailure.Code(receipt.error);
+                        if (value is Receipt receipt) receipt.error = receipt.error == "Edit was not accepted; retry explicitly."
+                            ? null : WireFailure.Code(receipt.error);
                         return value;
                     }
                 }
             }
             }
             catch (Exception error) when (error is HttpRequestException || error is OperationCanceledException && !cancellation.IsCancellationRequested) {
-                if (ConnectionEpoch == epoch) Freeze("Connection interrupted; reconnect to synchronize.");
+                if (!preserveConnectionOnTransportError && ConnectionEpoch == epoch) Freeze("Connection interrupted; reconnect to synchronize.");
                 throw;
             }
         }

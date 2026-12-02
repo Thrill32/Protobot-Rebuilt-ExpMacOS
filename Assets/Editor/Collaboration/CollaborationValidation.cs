@@ -110,8 +110,9 @@ namespace ProtobotEditorTools {
             await Until(() => Get<bool>(keyboard, "active"));
             Invoke(keyboard, "SetTarget", Vector3.up * 3, Quaternion.identity);
             Invoke(keyboard, "CompleteConfirmation");
-            Require(await CollaborationSession.WaitForSaveAsync(), "Save barrier did not resolve this participant's accepted edit.");
             Require((await WaitPart(bob, id, 3)).position[1] == 3, "G confirmation did not reach second client.");
+            await Until(() => !CollaborationSession.HasPending);
+            Require(await CollaborationSession.WaitForSaveAsync(), "Accepted pose was unavailable for saving.");
             var acceptedSave = CollaborationSession.SaveSnapshot();
             Require(acceptedSave.parts.Single(p => p.connectionId == id).yPos == 3, "Accepted pose omitted from save snapshot.");
             savedPath = Path.Combine(LocalPreferences.ProfileDirectory ?? Path.GetTempPath(), "accepted-collaboration-" + Guid.NewGuid().ToString("N") + ".pbb");
@@ -413,7 +414,7 @@ namespace ProtobotEditorTools {
             await Until(() => Document().revision == accepted.revision);
             CollaborationSession.PlaceCatalog(PartsManager.GeneratePart("PLTE-3-3", Vector3.one * 80, Quaternion.identity), staleTarget);
             await Until(() => !CollaborationSession.HasPending);
-            Require(Get<string>(session, "status") == "The room changed while you were editing. Check the latest build and try again.",
+            Require(Get<string>(session, "status") == "Edit reverted. The room changed while you were editing. Check the latest build and try again.",
                 "Stale target placement did not explain that the room changed.");
             Require(Document().revision == accepted.revision && PartsManager.FindLoadedObjects().Count == count, "Stale target placement changed accepted geometry.");
             Protobot.StateSystems.StateSystem.instance.Undo();

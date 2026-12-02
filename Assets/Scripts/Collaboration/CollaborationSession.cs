@@ -81,10 +81,11 @@ namespace Protobot {
         public static int CustomGeometryByteLimit => IsShared ? instance.client.GeometryAssetByteLimit : GeometryTransfer.MaxAssetBytes;
         public static int CustomGeometryRoomByteLimit => IsShared ? instance.client.GeometryRoomByteLimit : GeometryTransfer.MaxRoomBytes;
         public static bool IsApplying => instance != null && instance.applying;
-        public static bool CanPreview => !IsShared || instance.client.IsConnected && !instance.busy && !instance.submitting && !instance.reserving && instance.committed.revision >= instance.lastSubmittedRevision;
+        public static bool CanPreview => !IsShared || instance.client.IsConnected && !instance.busy && !instance.submitting && !instance.reserving &&
+            !instance.HasOptimisticEdits && instance.committed.revision >= instance.lastSubmittedRevision;
         public static bool CanEdit => CanPreview && (!IsShared || instance.client.Participant.role != "viewer");
-        public static bool HasPending => IsShared && (instance.submitting || instance.client.PendingCount > 0);
-        public static bool HasReservation => IsShared && (instance.lease != null || instance.reserving);
+        public static bool HasPending => IsShared && (instance.submitting || HasConfirmedPrediction || instance.client.PendingCount > 0);
+        public static bool HasReservation => IsShared && (instance.lease != null || instance.reserving || instance.optimisticGesture != null);
         public static bool HasActivePreview => HasReservation || IsShared && Simulation.SimulationTool.HasPreview;
         public static long CommittedRevision => IsShared ? instance.committed.revision : 0;
         public static string CommittedHash => IsShared && instance.committed != null ? DocumentModel.Hash(instance.committed) : null;
@@ -146,14 +147,18 @@ namespace Protobot {
                 case "Simulation Chain Selected Sprockets": return CanEdit && !HasReservation;
                 // A held pointer must survive the asynchronous reservation wait; dragging starts only after the grant.
                 case "Tool Drag": return instance.client.IsConnected && instance.client.Participant.role != "viewer";
-                case "Grab Hole Snap": case "Duplicate": case "Pick Part": case "Copy Selection": case "Place":
+                case "Grab Hole Snap": case "Duplicate": case "Place": return CanEdit || CanOptimisticallyEdit;
+                case "Pick Part": case "Copy Selection":
                 case "Enable Transform Tool": case "Enable Move Tool": case "Enable Color Tool": case "Enable Connect Tool":
                 case "Save Selected Parts As": return CanEdit;
-                case "Grab Selection": case "Mirror Selection": case "Rotate Placement": case "Delete Selection": case "Paste Selection":
+                case "Grab Selection": case "Rotate Placement":
+                    return CanOptimisticallyEdit || EditInputAllowed(reportRefusal);
+                case "Mirror Selection": case "Delete Selection": case "Paste Selection":
                 case "Undo": case "Redo": case "Place Selection": case "Import Build": case "Import Custom Model":
                 case "Add Custom Mounting Points": case "Change Mounting Depth": case "Recalibrate Mounting Grid":
-                case "Increase First Property": case "Decrease First Property": case "Increase Second Property": case "Decrease Second Property":
                     return EditInputAllowed(reportRefusal);
+                case "Increase First Property": case "Decrease First Property": case "Increase Second Property": case "Decrease Second Property":
+                    return CanEdit || (CanOptimisticallyEdit && FindFirstObjectByType<Placement>()?.CurrentPartPlacement != null) || EditInputAllowed(reportRefusal);
                 default: return false;
             }
         }
@@ -334,20 +339,29 @@ namespace Protobot {
                         var ids = edit.transaction.writes.Select(p => p.id).Concat(edit.transaction.deletes);
                         Simulation.SimulationTool.BeforeSharedEdit(edit.author == connected.Participant.id);
                         if (edit.author != connected.Participant.id && reserved.Intersect(ids).Any()) CancelSharedPreview();
+                        BeforePredictionApply(edit);
                         CollaborationScene.Apply(edit, next); committed = next;
+                        SettlePrediction(edit);
                         if (selectAfterApply.Remove(edit.transaction.operationId, out var result)) SelectParts(result.manager, result.ids);
                     }
-                    catch (Exception error) { Report(error); connected.Suspend("Scene apply failed; reconnect to synchronize."); CollaborationScene.Load(committed); }
+                    catch (Exception error) {
+                        Report(error); connected.Suspend("Scene apply failed; reconnect to synchronize.");
+                        StopOptimisticEdits(keepUnresolved: false); CollaborationScene.Load(committed);
+                    }
                     finally { applying = false; }
                 }, WireJson.Encode(edit).Length)) connected.Suspend("Scene updates fell behind; reconnect to synchronize.");
             };
             connected.Presence += update => { lock (queueGate) { latestPresence = update; presenceClient = connected; } };
             connected.Disconnected += reason => Enqueue(() => {
                 if (client != connected) return;
+                var affected = reserved;
+                bool hadPrediction = HasOptimisticEdits;
                 CancelTools(); CancelPose(); ClearGhosts();
                 string code = WireFailure.Code(new CollaborationException(reason));
+                StopOptimisticEdits(keepUnresolved: code != "room-replaced");
                 status = HasUnconfirmedEdit(code) ? PendingEditMessage : FriendlyStatus(code);
-                CollaborationScene.ApplyParts(committed.parts);
+                if (hadPrediction) InteractionFeedback.Notify(status);
+                CollaborationScene.ApplyParts(committed.parts.Where(part => Array.IndexOf(affected, part.id) >= 0));
             });
             connected.PendingResolved += message => Enqueue(() => status = "Pending edit outcome checked. Reconnect to synchronize the accepted build.");
         }
@@ -597,7 +611,6 @@ namespace Protobot {
                     routeVersion = chain.routeVersion, wraps = chain.wraps?.ToArray(), rope = chain.rope };
             }).ToArray();
         }
-        public static void PlaceCatalog(GameObject temporary, VersionRef[] dependencies = null) => PlaceCopies(new List<GameObject> { temporary }, dependencies);
         public static void PlaceCopies(List<GameObject> temporary, VersionRef[] dependencies = null, SelectionManager selectResult = null,
             List<GameObject> temporaryChains = null) => _ = PlaceCopiesAsync(temporary, dependencies, selectResult, temporaryChains);
         public static async Task<bool> PlaceCopiesAsync(List<GameObject> temporary, VersionRef[] dependencies = null, SelectionManager selectResult = null,
@@ -844,13 +857,17 @@ namespace Protobot {
                 await Task.Yield();
                 if (instance.client != connection) return false;
             }
-            if (connection.PendingCount > 0 || instance.committed.revision < instance.lastSubmittedRevision) { instance.status = "Reconnect to resolve pending edits before saving."; return false; }
+            // Optimistic edits have their own presentation and cannot enter SaveSnapshot.
+            if ((connection.PendingCount > 0 && !HasConfirmedPrediction) || instance.committed.revision < instance.lastSubmittedRevision) {
+                instance.status = "Reconnect to resolve pending edits before saving."; return false;
+            }
             return true;
         }
         public static void LeaveForFileOpen() { if (IsShared && !IsApplying) instance.Detach(); }
         private void Detach() {
             submitting = false;
             CancelTools(); CancelPose();
+            StopOptimisticEdits(keepUnresolved: false);
             if (committed != null) CollaborationScene.ApplyParts(committed.parts);
             var previous = client; client = null;
             var owned = host; host = null; hostShutdown = LeaveAndStop(previous, owned);
@@ -873,6 +890,7 @@ namespace Protobot {
             if (client == null || busy) return;
             var attempt = BeginConnection(acceptReplacement ? "Resynchronizing replaced room…" : "Reconnecting to room…");
             try {
+                StopOptimisticEdits(keepUnresolved: !acceptReplacement);
                 if (acceptReplacement) { CancelTools(); CancelPose(); ClearGhosts(); }
                 await client.PrepareReconnectAsync();
                 attempt.Token.ThrowIfCancellationRequested();
@@ -882,10 +900,12 @@ namespace Protobot {
                 attempt.Token.ThrowIfCancellationRequested();
                 submitting = reserving = sendingPreview = renewingLease = false;
                 lock (queueGate) { main.Clear(); queuedBytes = 0; latestPresence = null; presenceClient = null; }
+                StopOptimisticEdits(keepUnresolved: false);
                 committed = client.Snapshot;
                 if (acceptReplacement) selectAfterApply.Clear();
                 applying = true; try { CollaborationScene.Load(committed); } finally { applying = false; }
-                status = (acceptReplacement ? "New room generation synchronized. Local file state remains independent. " : "Reconnected and synchronized. ") + string.Join(" ", client.RecoveryMessages);
+                var outcomes = client.RecoveryMessages.Select(message => FriendlyStatus(message)).ToArray();
+                status = (acceptReplacement ? "New room generation synchronized. Local file state remains independent. " : "Reconnected and synchronized. ") + string.Join(" ", outcomes);
             }
             catch (OperationCanceledException) when (attempt.Token.IsCancellationRequested) {
                 await client.PrepareReconnectAsync();
@@ -910,6 +930,7 @@ namespace Protobot {
             EventBatch presence; CollaborationClient source;
             lock (queueGate) { presence = latestPresence; source = presenceClient; latestPresence = null; }
             if (source == client && client?.IsConnected == true && presence != null) { participants = presence.participants; DrawGhosts(presence.previews); }
+            UpdateOptimisticEdits();
             if (lease == null || !client.IsConnected) return;
             // A confirmed edit may still be uploading when its original lease would expire.
             if (!renewingLease && Time.realtimeSinceStartup >= nextRenew) { nextRenew = Time.realtimeSinceStartup + 3; _ = Renew(); }

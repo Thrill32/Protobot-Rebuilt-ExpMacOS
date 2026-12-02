@@ -85,7 +85,10 @@ namespace ProtobotEditorTools {
                 selection.SetCurrent(new ObjectSelection { gameObject = Body(id), individual = true }, true, true);
                 Invoke(keyboard, "BeginSelection", false); await Until(() => Get<bool>(keyboard, "active"));
                 Set(keyboard, "displayedOffset", Vector3.up * 3); Invoke(keyboard, "ApplyDisplayedTransform");
-                string oldLease = Get<string>(session, "lease");
+                var gesture = Get<object>(session, "optimisticGesture");
+                var leaseProperty = gesture.GetType().GetProperty("Lease");
+                await Until(() => leaseProperty.GetValue(gesture) != null);
+                string oldLease = (string)leaseProperty.GetValue(gesture);
                 var process = Get<Process>(host, "process"); process.Kill(); await Task.Run(() => process.WaitForExit());
                 await Until(() => !client.IsConnected && !Get<bool>(keyboard, "active"));
                 Require(Body(id).transform.position == Vector3.right * 7, "Host crash retained a private preview.");

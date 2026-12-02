@@ -108,6 +108,7 @@ namespace Protobot {
 
         private Displacement currentDisplacement;
         private VersionRef[] targetDependencies = System.Array.Empty<VersionRef>();
+        private bool targetWasPredicted;
         public Part[] SharedMovePreview(bool compact, HashSet<string> ids) {
             if (!placing || currentPlacementData is not GameObjectPlacementData moving) return null;
             var source = moving.GetGameObject();
@@ -215,9 +216,12 @@ namespace Protobot {
                 CollaborationScene.BeginReads();
                 bool found;
                 Displacement displacement;
+                VersionRef[] reads;
                 try { found = placePosition.TryGetDisplacement(currentPlacementData, out displacement); }
-                finally { targetDependencies = CollaborationScene.EndReads(); }
+                finally { reads = CollaborationScene.EndReads(); }
                 if (found) {
+                    targetDependencies = reads;
+                    targetWasPredicted = CollaborationSession.ReadsPredictedParts(reads);
                     var newDisplacement = displacement;
 
                     // Hole and shaft placement already provide exact mechanical alignment.
@@ -289,11 +293,12 @@ namespace Protobot {
         }
 
         public void StartPlacing(PlacementData newPlacementData) {
-            if (CollaborationSession.IsShared && !CollaborationSession.CanEdit) {
+            bool catalogPlacement = newPlacementData is PartPlacementData;
+            if (CollaborationSession.IsShared && !(catalogPlacement ? CollaborationSession.CanOptimisticallyEdit : CollaborationSession.CanEdit)) {
                 if (newPlacementData is SelectionPlacementData unsupported) unsupported.Dispose();
                 return;
             }
-            if (newPlacementData is PartPlacementData && !CollaborationSession.CheckPlacementBudget(1)) return;
+            if (catalogPlacement && !CollaborationSession.CheckPlacementBudget(1)) return;
             CustomModelTool.CancelActive();
             Protobot.Simulation.SimulationTool.ExitForEdit();
             if (stopping != null) { StopCoroutine(stopping); stopping = null; }
@@ -301,6 +306,7 @@ namespace Protobot {
             ReleaseSelectionPreview();
             currentPlacementData = newPlacementData;
             targetDependencies = System.Array.Empty<VersionRef>();
+            targetWasPredicted = false;
             placementStartFrame = Time.frameCount;
             awaitingPlaceInputRelease = true;
             placing = true;
@@ -388,15 +394,16 @@ namespace Protobot {
         }
 
         private void Place() {
-            if (CollaborationSession.IsShared && !CollaborationSession.CanEdit) return;
-            StopRotation();
             bool isPartPlacement = currentPlacementData.GetType() == typeof(PartPlacementData);
+            if (CollaborationSession.IsShared && !(isPartPlacement ? CollaborationSession.CanOptimisticallyEdit : CollaborationSession.CanEdit)) return;
+            StopRotation();
             bool isGameObjectPlacement = currentPlacementData.GetType() == typeof(GameObjectPlacementData);
 
             var displaceRot = currentDisplacement.rotation.Orientation;
             var displacePos = currentDisplacement.translation.Position;
             
             if (isPartPlacement) {
+                if (!CollaborationSession.CanUseCatalogTarget(targetDependencies, targetWasPredicted)) return;
                 if (!CollaborationSession.CheckPlacementBudget(1)) return;
                 var generator = ((PartPlacementData)currentPlacementData).partGenerator;
                 GameObject placedObj = generator.Generate(displacePos, displaceRot);

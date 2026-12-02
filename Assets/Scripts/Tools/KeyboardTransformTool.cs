@@ -166,11 +166,9 @@ namespace Protobot.Tools {
             BeginSelection(rotate);
         }
 
-        private void BeginSelection(bool rotate) => BeginReservedSelection(rotate, false);
-
-        private void BeginReservedSelection(bool rotate, bool reservedForCollaboration) {
-            if (CollaborationSession.IsShared && !CollaborationSession.CanEdit && !reservedForCollaboration) return;
-            if (!reservedForCollaboration) duplicateForGesture = duplicator != null && duplicator.IsDuplicateHeld;
+        private void BeginSelection(bool rotate) {
+            if (!CollaborationSession.CanOptimisticallyEdit) return;
+            duplicateForGesture = duplicator != null && duplicator.IsDuplicateHeld;
             if (active) {
                 if (settling || rotating == rotate)
                     return;
@@ -218,17 +216,7 @@ namespace Protobot.Tools {
             if (bodies.Count == 0)
                 return;
 
-            if (CollaborationSession.IsShared) {
-                if (!reservedForCollaboration) {
-                    var requestedSelection = selection;
-                    CollaborationSession.ReservePose(bodies, () => {
-                        if (selectionManager.current == requestedSelection) BeginReservedSelection(rotate, true);
-                        else CollaborationSession.CancelPose();
-                    }, copy: duplicateForGesture);
-                    return;
-                }
-                if (!CollaborationSession.HasPoseReservation(bodies)) { CollaborationSession.CancelPose(); return; }
-            }
+            if (CollaborationSession.IsShared && !CollaborationSession.BeginOptimisticPose(bodies, duplicateForGesture)) return;
 
             // A MultiPivot is already a movement root. Never parent it under a
             // temporary pivot or transform its children a second time.
@@ -240,12 +228,17 @@ namespace Protobot.Tools {
             foreach (var body in bodies)
                 body.transform.DOKill();
             duplicates.Clear();
-            before = CaptureState();
-            BeginDuplication();
+            before = CollaborationSession.IsShared ? null : CaptureState();
             rotating = rotate;
             numericInput.Close();
             rotationDegrees = 0f;
             active = true;
+            try { BeginDuplication(); }
+            catch (System.Exception error) when (CollaborationSession.IsShared) {
+                Finish(false);
+                CollaborationSession.ReportCustomImportFailure(error);
+                return;
+            }
             settling = false;
             cameraPaused = false;
             displayedOffset = targetOffset = Vector3.zero;
@@ -257,13 +250,17 @@ namespace Protobot.Tools {
         private void MoveFromGrab() {
             if (!active || rotating || settling || numericInput.IsOpen ||
                 moveTool == null || moveToolManager == null) return;
+            if (CollaborationSession.HasConfirmedPrediction) {
+                Protobot.UI.InteractionFeedback.Notify("Wait for the earlier edit to finish before switching to Move.");
+                return;
+            }
 
             var requestedSelection = selection;
             bool canStartMove = moveToolManager.CanMoveFromGrab(requestedSelection);
             // Discard the uncommitted grab (including Alt copies) before using
             // the same placement path as tool 2. The toolbar is intentionally
             // untouched, so the user's prior tool remains selected.
-            FinishInternal(false, canStartMove);
+            Finish(false);
             finishedFrame = -1;
             try {
                 if (!canStartMove) return;
@@ -285,7 +282,7 @@ namespace Protobot.Tools {
                 return;
             duplicates.AddRange(duplicator.CreateCopies(bodies));
             foreach (var copy in duplicates)
-                before.Add(new ObjectElement(copy) { existing = false });
+                before?.Add(new ObjectElement(copy) { existing = false });
         }
 
         private void AddBodies(GameObject obj) {
@@ -441,13 +438,15 @@ namespace Protobot.Tools {
             }
         }
 
-        private void Finish(bool confirm) => FinishInternal(confirm, false);
-
-        private void FinishInternal(bool confirm, bool preservePoseReservation) {
+        private void Finish(bool confirm) {
             numericInput.Close();
             if (!active)
                 return;
             if (confirm) {
+                if (CollaborationSession.IsShared) {
+                    CompleteConfirmation();
+                    return;
+                }
                 // Let the same easing finish after confirmation, then snapshot
                 // the exact snapped target rather than an in-between frame.
                 settling = true;
@@ -466,7 +465,7 @@ namespace Protobot.Tools {
                         roots[i].SetPositionAndRotation(positions[i], rotations[i]);
                 }
                 ObjectDuplicator.DiscardCopies(duplicates);
-                if (!preservePoseReservation) CollaborationSession.CancelPose();
+                CollaborationSession.CancelOptimisticPose();
             }
             active = false;
             settling = false;
@@ -484,7 +483,7 @@ namespace Protobot.Tools {
                 (Vector3.Distance(root.position, positions[i]) > 0.00001f ||
                  Quaternion.Angle(root.rotation, rotations[i]) > 0.0001f)).Any();
             if (changed) {
-                if (CollaborationSession.IsShared) CollaborationSession.ConfirmPose(bodies, duplicates);
+                if (CollaborationSession.IsShared) CollaborationSession.ConfirmOptimisticPose(duplicates);
                 else {
                     StateSystem.AddElements(before);
                     StateSystem.AddEmptyState();
@@ -493,7 +492,7 @@ namespace Protobot.Tools {
             }
             else {
                 ObjectDuplicator.DiscardCopies(duplicates);
-                CollaborationSession.CancelPose();
+                CollaborationSession.CancelOptimisticPose();
             }
             duplicates.Clear();
             smoothingTween = null;

@@ -47,7 +47,7 @@ namespace Protobot {
         private async Task PauseForNetworkAsync() {
             if (busy || client == null || host != null) return;
             busy = true;
-            try { CancelTools(); CancelPose(); ClearGhosts(); await client.PrepareReconnectAsync(); status = "Connection paused. Choose a route and Reconnect. Accepted content, saved membership and pending outcomes are kept."; }
+            try { CancelTools(); CancelPose(); ClearGhosts(); StopOptimisticEdits(keepUnresolved: true); await client.PrepareReconnectAsync(); status = "Connection paused. Choose a route and Reconnect. Accepted content, saved membership and pending outcomes are kept."; }
             catch (Exception error) { Report(error); }
             finally { busy = false; nextUIRefresh = 0; }
         }

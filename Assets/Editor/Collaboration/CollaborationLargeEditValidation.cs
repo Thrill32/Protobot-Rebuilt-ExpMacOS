@@ -27,10 +27,9 @@ namespace ProtobotEditorTools {
             OpenMain("large");
         }
 
-        public static void EditRefusalSmoke() {
-            CollaborationSetup.ExportCatalog();
-            OpenMain("refusal");
-        }
+        public static void OptimisticSmoke() => OpenMain("optimistic");
+
+        public static void EditRefusalSmoke() => OptimisticSmoke();
 
         private static void OpenMain(string scenario) {
             EditorSceneManager.OpenScene("Assets/Scenes/Main.unity", OpenSceneMode.Single);
@@ -60,7 +59,7 @@ namespace ProtobotEditorTools {
             EditorApplication.update -= Tick;
             SessionState.SetBool(Key, false);
             try {
-                if (SessionState.GetString(Key + ".Scenario", "large") == "refusal") await CollaborationEditRefusalProbe.RunAsync();
+                if (SessionState.GetString(Key + ".Scenario", "large") == "optimistic") await CollaborationEditRefusalProbe.RunAsync();
                 else await Check();
                 EditorApplication.Exit(0);
             }
@@ -68,9 +67,9 @@ namespace ProtobotEditorTools {
         }
 
         private static async Task Check() {
-            var path = Path.GetFullPath("Notes/Drivechain1.pbb");
+            var path = Path.GetFullPath(CollaborationArguments.Get("--large-edit-build", "Notes/Drivechain1.pbb"));
             var build = BuildsManager.ParsePath(path);
-            Require(build.parts.Length == 419, "Expected the original 419-part fixture.");
+            Require(build.parts.Length > 400 && build.parts.Length < 500, "Use a 401–499 part assembly fixture with --large-edit-build.");
             var manager = Object.FindFirstObjectByType<BuildsManager>();
             manager.AttemptLoad(build, path);
             await Until(() => PartsManager.FindLoadedObjects().Count == build.parts.Length);
@@ -115,7 +114,8 @@ namespace ProtobotEditorTools {
             };
             Invoke(keyboard, "BeginSelection", false);
             await Until(() => Get<bool>(keyboard, "active"));
-            Require(Get<string[]>(session, "reserved").ToHashSet().SetEquals(before.Keys), "The reservation differed from the grouped selection.");
+            var reservation = Get<object>(session, "optimisticGesture");
+            Require(Get<string[]>(reservation, "SourceIds").ToHashSet().SetEquals(before.Keys), "The reservation differed from the grouped selection.");
             Set(keyboard, "displayedOffset", offset);
             Invoke(keyboard, "ApplyDisplayedTransform");
             CheckScene(before, offset);
@@ -199,16 +199,9 @@ namespace ProtobotEditorTools {
             selection.SetCurrent(new MultiSelection(null, whole) { individual = true }, true, true);
             Invoke(keyboard, "BeginSelection", false);
             await Until(() => Get<bool>(keyboard, "active"));
-            Require(Get<string[]>(session, "reserved").ToHashSet().SetEquals(wholeBaseline.Keys),
+            var wholeReservation = Get<object>(session, "optimisticGesture");
+            Require(Get<string[]>(wholeReservation, "SourceIds").ToHashSet().SetEquals(wholeBaseline.Keys),
                 "The sampled preview reduced the scope of the real reservation.");
-            Set(session, "submitting", true);
-            try {
-                Set(session, "nextRenew", 0f);
-                Invoke(session, "Update");
-                Require(Get<bool>(session, "renewingLease"), "A pending confirmation did not renew its whole-robot reservation.");
-                await Until(() => !Get<bool>(session, "renewingLease"));
-            }
-            finally { Set(session, "submitting", false); }
             Set(keyboard, "displayedOffset", offset);
             Invoke(keyboard, "ApplyDisplayedTransform");
             CheckScene(wholeBaseline, offset);
@@ -220,6 +213,10 @@ namespace ProtobotEditorTools {
                 "The whole-robot preview escaped its byte budget or entered Save.");
             Invoke(keyboard, "SetTarget", offset, Quaternion.identity);
             Invoke(keyboard, "CompleteConfirmation");
+            Set(wholeReservation, "NextRenew", 0f);
+            Invoke(session, "Update");
+            Require(Get<bool>(wholeReservation, "Renewing"), "A pending confirmation did not renew its whole-robot reservation.");
+            await Until(() => !Get<bool>(wholeReservation, "Renewing"));
             await Applied(peer, seeded.revision + 1);
             CheckScene(wholeBaseline, offset);
             StateSystem.instance.Undo();
@@ -298,7 +295,7 @@ namespace ProtobotEditorTools {
             }
         }
         private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
-        private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
         private static T Get<T>(object target, string name) => (T)target.GetType().GetField(name, Flags).GetValue(target);
         private static void Set(object target, string name, object value) => target.GetType().GetField(name, Flags).SetValue(target, value);
         private static object Invoke(object target, string name, params object[] args) => target.GetType().GetMethod(name, Flags).Invoke(target, args);
