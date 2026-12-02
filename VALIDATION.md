@@ -14,6 +14,10 @@ Choose checks after inspecting the change and identifying the affected subsystem
 - Do not treat every suite mentioned by a validation description as an automatic checklist. Record what ran and any checks that remain environment- or platform-dependent.
 - Finish applicable source and scene changes with the lightweight repository checks described below, including `git diff --check`.
 
+## Spacer hardware
+
+After editing Spacer catalog assets, regenerate the collaboration catalog with `ProtobotEditorTools.CollaborationSetup.ExportCatalog` in batch mode with `-quit`. Run `ProtobotEditorTools.SpacerHardwareValidation.Smoke` with `-batchmode -nographics`, a fresh `--collab-profile` and no `-quit`. The smoke opens Main and checks the Type and Size dropdowns, imported mesh and bore dimensions, seating on both faces of a rotated plate, resizing, clipboard copy and history, and a mixed `.pbb` save and reopen. Pass `--spacer-legacy-build <path>` to start from a pre-change `.pbb` containing all ten original Spacer variants.
+
 ## Screw hardware
 
 Regenerate the collaboration catalog with `ProtobotEditorTools.CollaborationSetup.ExportCatalog` in batch mode with `-quit`. Run `ProtobotEditorTools.ScrewHardwareValidation.Smoke` with `-batchmode -nographics`, a fresh `--collab-profile` and no `-quit`. It opens Main and exercises the Screw row, all standard catalog IDs, the two-property controls and arrow bindings, the fixed CAD seats on rotated assemblies, fastener grouping, stamping, history, legacy clipboard copies and a real `.pbb` save/reopen. Run the hardware mounting and property checks below for regression coverage.

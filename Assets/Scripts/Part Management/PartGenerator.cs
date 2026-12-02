@@ -8,14 +8,28 @@ using UnityEngine.UI;
 namespace Protobot {
     [Serializable]
     public class Parameter {
+        [Serializable]
+        private struct OptionLabel {
+            public string value;
+            public string label;
+        }
+
         public string name;
         public string value;
+        [SerializeField] private OptionLabel[] optionLabels = Array.Empty<OptionLabel>();
         
         [Header("Custom")]
         public bool custom;
         public string customUnit;
         public string customDefault;
         public Vector2 customLimits;
+
+        public string GetOptionLabel(string option) {
+            foreach (var entry in optionLabels) {
+                if (entry.value == option && !string.IsNullOrEmpty(entry.label)) return entry.label;
+            }
+            return option;
+        }
     }
     
     public abstract class PartGenerator : MonoBehaviour {

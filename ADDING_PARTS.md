@@ -66,6 +66,7 @@ Search is case-insensitive and compares the query with the definition's name usi
 | `PartType.connectingPart` | Tells build loading/import staging to generate these parts after the other bodies. Runtime attachment/grouping still requires components such as `Screw`, `Shaft` and `HoleDetector`. |
 | `PartType.group`, `icon` | Control catalog categorization and row artwork. |
 | `PartGenerator.param1`, `param2` | Up to two ordered parameters. A nonempty parameter name enables it. Parameters can use discrete options or custom numeric values, units, defaults and limits. |
+| `Parameter.optionLabels` | Optional text for a dropdown option, keyed by its internal value. The dropdown sends the internal value to the generator. Builds and collaboration use the internal value. |
 | `PartData.param1Value`, `param2Value` | Match a `ChildPartGenerator` variant to the current parameter values. |
 | `PartData.primaryHole` | Mechanical/shaft reference used by specialized placement rules. `PrimaryHoleDepth` reads its collider transform so it matches generated geometry. |
 | `PartData.placementHole` | Optional mounting reference for initial catalog placement, independent of `primaryHole`. |
@@ -160,6 +161,12 @@ Load and import staging generate ordinary/custom bodies before types marked `con
 7. Give generated bodies correct `PartName`/weight metadata. Check generation by full saved ID as well as by catalog click, then exercise parameters, selection/movement, undo/redo, saving/reopening and copying/importing. Paint each variant, choose Default, and check every body slot's original color/alpha, undo/redo, copied and reloaded parts, and parameter changes to variants with different default colors. A new game-element family may also need an explicit visibility-preference mapping.
 
 `PartData.holeData` is a serialized text field, and [HoleGenerator.cs](Assets/Scripts/Holes/HoleGenerator.cs) contains a text-driven helper. There is currently no project C# caller of `HoleGenerator.CreateHoles`; neither `PartGenerator` nor its concrete factories automatically reads that text. Merely filling the field does not create runtime holes. Existing factories clone authored `HoleCollider` children or generate/copy them explicitly. `RemoveDataScripts` removes the generated root's `PartData`; it does not turn metadata into geometry.
+
+### 3/8-inch OD nylon spacers
+
+The four `3-8 OD Nylon Spacer` OBJ assets use the supplied meshes from `Notes/BlenderFixedVex.375inODthings`. The vertices use inches after division by 0.0254 and rotation from source +Y to local +Z. The importer uses scale 1 with file scaling disabled. The bore faces were oriented inward and duplicate and degenerate seam triangles were removed. Each body uses the catalog Nylon material, a concave mesh collider and the centered round nylon snapping hole with the appropriate seating depth. The part-list weights estimate mass from the mesh volume and nylon density.
+
+The Spacer Type dropdown shows `1/2 in OD Nylon`, `3/8 in OD Nylon`, `High Strength` and `Classic Plastic`. The corresponding saved values are `Nylon`, `Nylon 3/8 OD`, `High Strength` and `Plastic`. Local builds reopen using those values directly. Existing collaboration rooms still require a client with their matching catalog fingerprint.
 
 ### Fixed Screw variants
 

@@ -33,7 +33,7 @@ namespace Protobot {
 
         private void Start() {
             dropdown.onValueChanged.AddListener(index => {
-                OnUpdateValue?.Invoke(dropdown.options[index].text);
+                OnUpdateValue?.Invoke(dropdownOptions[index]);
             });
 
             // While the user is typing, only update the parameter value if the input
@@ -75,11 +75,9 @@ namespace Protobot {
         
         public void SetDropdownOptions(List<string> options) {
             dropdown.ClearOptions();
-            dropdown.AddOptions(options);
             dropdownOptions = options;
-
+            dropdown.AddOptions(options.ConvertAll(parameter.GetOptionLabel));
             dropdown.interactable = options.Count > 1;
-
         }
 
         public void SetCustomDisplay(Parameter p) {
