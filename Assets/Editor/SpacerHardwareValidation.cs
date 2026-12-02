@@ -224,9 +224,15 @@ namespace ProtobotEditorTools {
             Require(collider.Raycast(new Ray(root.position, root.right), out var wall, .125f), "The bore wall has no inward-facing collision.");
             Near(wall.distance, .097f, "Physical bore radius");
             foreach (int sign in new[] { -1, 1 }) {
-                var start = root.position + .14f * root.right + sign * root.forward;
-                Require(collider.Raycast(new Ray(start, -sign * root.forward), out var face, 2), "Missing annular seating face.");
-                Near(root.InverseTransformPoint(face.point).z, sign * length * .5f, "Physical seating face");
+                var end = root.position + sign * root.forward;
+                for (int angle = 0; angle < 360; angle += 45) {
+                    var radial = Quaternion.AngleAxis(angle, root.forward) * root.right;
+                    Require(collider.Raycast(new Ray(end + .14f * radial, -sign * root.forward), out var face, 2),
+                        "Missing annular seating face at " + angle + " degrees.");
+                    Near(root.InverseTransformPoint(face.point).z, sign * length * .5f, "Physical seating face");
+                    Require(!collider.Raycast(new Ray(end + .09f * radial, -sign * root.forward), out _, 2),
+                        "Seating triangles blocked the shaft bore at " + angle + " degrees.");
+                }
             }
             Debug.Log($"Spacer measured in inches {Saved(body).id}, mesh bounds {mesh.bounds.size:F6}, bore diameter {2 * wall.distance:F6}");
         }
