@@ -97,26 +97,35 @@ namespace ProtobotEditorTools {
         public static void BuildMacPlayer() => BuildPlayer(BuildTarget.StandaloneOSX, BuildPath("--collab-build-output", "Collaboration/artifacts/players/Protobot.app"));
         public static void BuildWindowsPlayer() => BuildPlayer(BuildTarget.StandaloneWindows64, BuildPath("--collab-build-output", "Collaboration/artifacts/players/Windows/Protobot.exe"));
         internal static string BuildPath(string option, string fallback) {
+            var path = BuildArgument(option) ?? fallback;
+            return path == null ? null : Path.GetFullPath(path);
+        }
+        private static string BuildArgument(string option) {
             var args = Environment.GetCommandLineArgs(); int index = Array.IndexOf(args, option);
-            if (index < 0) return fallback == null ? null : Path.GetFullPath(fallback);
+            if (index < 0) return null;
             if (index + 1 >= args.Length || string.IsNullOrWhiteSpace(args[index + 1]) || args[index + 1].StartsWith("-", StringComparison.Ordinal))
-                throw new BuildFailedException(option + " requires a destination path.");
-            return Path.GetFullPath(args[index + 1]);
+                throw new BuildFailedException(option + " requires a value.");
+            return args[index + 1];
         }
         private static void BuildPlayer(BuildTarget target, string output) {
             string previous = Environment.GetEnvironmentVariable("PROTOBOT_BUNDLE_COLLABORATION");
             var previousBackend = PlayerSettings.GetScriptingBackend(NamedBuildTarget.Standalone);
             int previousArchitecture = PlayerSettings.GetArchitecture(NamedBuildTarget.Standalone);
+            string previousVersion = PlayerSettings.bundleVersion;
+            string releaseVersion = BuildArgument("--collab-build-version");
+            var options = Environment.GetCommandLineArgs().Contains("--collab-build-production") ? BuildOptions.None : BuildOptions.Development;
             try {
                 Environment.SetEnvironmentVariable("PROTOBOT_BUNDLE_COLLABORATION", "1");
                 PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
                 if (target == BuildTarget.StandaloneOSX) PlayerSettings.SetArchitecture(NamedBuildTarget.Standalone, 1);
+                if (releaseVersion != null) PlayerSettings.bundleVersion = releaseVersion;
                 var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions {
-                    scenes = new[] { "Assets/Scenes/Main.unity" }, locationPathName = Path.GetFullPath(output), target = target, options = BuildOptions.Development
+                    scenes = new[] { "Assets/Scenes/Main.unity" }, locationPathName = Path.GetFullPath(output), target = target, options = options
                 });
                 if (report.summary.result != BuildResult.Succeeded) throw new BuildFailedException("Collaboration player build failed: " + report.summary.result);
+                CollaborationPackaging.VerifyBundle(report);
                 if (target == BuildTarget.StandaloneOSX) {
-                    RunBuildCommand("/usr/bin/codesign", "--force --deep --sign - \"" + report.summary.outputPath + "\"");
+                    RunBuildCommand("/usr/bin/codesign", "--force --deep --sign - --preserve-metadata=identifier,entitlements,flags,runtime \"" + report.summary.outputPath + "\"");
                     RunBuildCommand("/usr/bin/codesign", "--verify --deep --strict \"" + report.summary.outputPath + "\"");
                 }
             }
@@ -124,6 +133,7 @@ namespace ProtobotEditorTools {
                 Environment.SetEnvironmentVariable("PROTOBOT_BUNDLE_COLLABORATION", previous);
                 PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, previousBackend);
                 PlayerSettings.SetArchitecture(NamedBuildTarget.Standalone, previousArchitecture);
+                if (releaseVersion != null) PlayerSettings.bundleVersion = previousVersion;
             }
         }
         private static void RunBuildCommand(string file, string args) {
@@ -143,16 +153,15 @@ namespace ProtobotEditorTools {
         }
         public void OnPostprocessBuild(BuildReport report) {
             if (!Required) return;
-            var source = Source(report.summary.platform);
             bool mac = report.summary.platform == BuildTarget.StandaloneOSX;
-            string destination = mac ? Path.Combine(report.summary.outputPath, "Contents/Helpers/Collaboration") : Path.Combine(Path.GetDirectoryName(report.summary.outputPath), "Collaboration");
+            string destination = Destination(report);
             Directory.CreateDirectory(destination);
             // Player bundles contain runtime support, not the complete CLI distribution
             // (deploy templates are intentionally omitted). Do not ship its file manifest.
             string manifest = Path.Combine(destination, "artifact.json");
             if (File.Exists(manifest)) File.Delete(manifest);
-            foreach (var file in Directory.GetFiles(Path.GetDirectoryName(source)))
-                if (Path.GetFileName(file) != "artifact.json") File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
+            foreach (var file in RuntimeFiles(report.summary.platform))
+                File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
             File.Copy("Assets/Resources/Collaboration/catalog.json", Path.Combine(destination, "catalog.json"), true);
             if (mac) {
                 Run("/bin/chmod", "+x \"" + Path.Combine(destination, "protobot-collab") + "\"");
@@ -160,6 +169,28 @@ namespace ProtobotEditorTools {
             }
             Debug.Log("Bundled matching collaboration helper at " + destination);
         }
+        internal static void VerifyBundle(BuildReport report) {
+            string destination = Destination(report);
+            foreach (var file in RuntimeFiles(report.summary.platform)) {
+                string name = Path.GetFileName(file);
+                // The player catalog can override the helper directory's copy.
+                if (name == "catalog.json") continue;
+                var copy = new FileInfo(Path.Combine(destination, name));
+                bool signed = report.summary.platform == BuildTarget.StandaloneOSX && name == "protobot-collab";
+                if (!copy.Exists || copy.Length == 0 || !signed && copy.Length != new FileInfo(file).Length)
+                    throw new BuildFailedException("Incomplete collaboration helper file: " + name);
+            }
+            if (!File.ReadAllBytes(Path.Combine(destination, "catalog.json")).SequenceEqual(File.ReadAllBytes("Assets/Resources/Collaboration/catalog.json")))
+                throw new BuildFailedException("The bundled collaboration catalog differs from the player catalog.");
+        }
+
+        private static IEnumerable<string> RuntimeFiles(BuildTarget target) => Directory.GetFiles(Path.GetDirectoryName(Source(target)))
+            .Where(file => Path.GetFileName(file) != "artifact.json");
+
+        private static string Destination(BuildReport report) => report.summary.platform == BuildTarget.StandaloneOSX
+            ? Path.Combine(report.summary.outputPath, "Contents/Helpers/Collaboration")
+            : Path.Combine(Path.GetDirectoryName(report.summary.outputPath), "Collaboration");
+
         private static string Source(BuildTarget target) {
             string rid = target == BuildTarget.StandaloneOSX ? "osx-arm64" : target == BuildTarget.StandaloneWindows64 ? "win-x64" : throw new BuildFailedException("Unsupported collaboration player target.");
             return Path.Combine(CollaborationSetup.BuildPath("--collab-helper-root", "Collaboration/artifacts"), rid,

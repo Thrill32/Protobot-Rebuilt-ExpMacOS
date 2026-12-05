@@ -150,6 +150,8 @@ Unity -batchmode -nographics -quit -projectPath /absolute/project \
 
 Use the actual Unity executable for `Unity`. Output: `Collaboration/artifacts/players/Protobot.app` and `Collaboration/artifacts/players/Windows/Protobot.exe`. Both include the matching helper, catalog and notices. The Mac helper is installed under `Contents/Helpers/Collaboration` before the final app signature. Windows ships a `Collaboration` directory next to the executable. Distribute the complete folder/app. The built-in client can join an existing server in any desktop build. Set `PROTOBOT_BUNDLE_COLLABORATION=1` to require and bundle the matching local-host helper when using another build entry point.
 
+For a production release, pass `--collab-build-production`, `--collab-build-version <version>` and `--collab-build-output <app-or-exe-path>` to the same methods. For a client release that keeps existing rooms, pass `--collab-helper-root <previous-release>/CLI` and `--collab-build-catalog <previous-release>/CLI/osx-arm64/catalog.json` if the catalog part rules and generation are compatible. Both players then ship the existing catalog and matching helper. The version override applies only during the build.
+
 Launch the executable directly for independent local players, with unique profiles/logs:
 
 ```text
