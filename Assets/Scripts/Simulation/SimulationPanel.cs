@@ -14,7 +14,7 @@ namespace Protobot.Simulation {
         private readonly RectTransform panel, controls, content;
         private readonly Text status, help, clock, playLabel, speedLabel, pawlLabel;
         private readonly Slider timeline, speed;
-        private readonly Button play, reset, commit, ropeRoute, pawl;
+        private readonly Button play, reset, commit, ropeRoute, pawl, clutch, clearance;
         private readonly List<(MechanismSimulation.Track track, Text text, RectTransform marker)> rows = new();
         private bool updating;
         private readonly Button jointsButton;
@@ -52,6 +52,10 @@ namespace Protobot.Simulation {
             pawlRect.anchorMin = pawlRect.anchorMax = Vector2.one;
             pawlRect.anchoredPosition = new Vector2(-348, -33);
             pawlLabel = pawl.GetComponentInChildren<Text>();
+            clutch = Button(panel, "Clutch", "Engage clutch", -348, -33, 122, tool.ToggleClutch);
+            var clutchRect = (RectTransform)clutch.transform;
+            clutchRect.anchorMin = clutchRect.anchorMax = Vector2.one;
+            clutchRect.anchoredPosition = new Vector2(-348, -33);
             controls = Rect("Animation", panel, new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, -62), new Vector2(730, 210));
             play = Button(controls, "Play Pause", "Play", 14, 0, 66, tool.TogglePlayback);
             playLabel = play.GetComponentInChildren<Text>();
@@ -62,7 +66,8 @@ namespace Protobot.Simulation {
             speed = Slider(controls, "Speed", new Vector2(380, -9), new Vector2(150, 12), .1f, 4);
             speed.onValueChanged.AddListener(value => { if (!updating) tool.SetSpeed(value); });
             Button(controls, "Chain Route", "Chain route…", 550, 0, 156, tool.EditChainRoute);
-            clock = Label(controls, "Clock", "", 12, new Vector2(14, -34), new Vector2(-28, 24));
+            clock = Label(controls, "Clock", "", 12, new Vector2(14, -34), new Vector2(-202, 24));
+            clearance = Button(controls, "Check Interference", "Check interference", 548, -33, 158, tool.ToggleInterference);
             timeline = Slider(controls, "Timeline", new Vector2(14, -66), new Vector2(700, 10), 0, 1);
             timeline.onValueChanged.AddListener(value => {
                 var model = tool.Current;
@@ -120,7 +125,11 @@ namespace Protobot.Simulation {
             var model = tool.Current;
             pawl.gameObject.SetActive(model?.HasWinchPawl == true && !Joints.Visible);
             pawlLabel.text = model?.PawlEngaged == true ? "Pawl engaged" : "Pawl disengaged";
-            help.rectTransform.sizeDelta = new Vector2(pawl.gameObject.activeSelf ? -360 : jointsButton.gameObject.activeSelf ? -230 : ropeRoute.gameObject.activeSelf ? -156 : -28, 22);
+            clutch.gameObject.SetActive(model?.HasClutch == true && !Joints.Visible);
+            clutch.GetComponentInChildren<Text>().text = model?.ClutchEngaged == true ? "Release clutch" : "Engage clutch";
+            ((RectTransform)clutch.transform).anchoredPosition = new Vector2(pawl.gameObject.activeSelf ? -478 : -348, -33);
+            help.rectTransform.sizeDelta = new Vector2(clutch.gameObject.activeSelf && pawl.gameObject.activeSelf ? -490 :
+                pawl.gameObject.activeSelf || clutch.gameObject.activeSelf ? -360 : jointsButton.gameObject.activeSelf ? -230 : ropeRoute.gameObject.activeSelf ? -156 : -28, 22);
             float width = Mathf.Clamp(((RectTransform)canvasObject.transform).rect.width - 150, 260, 730);
             panel.sizeDelta = new Vector2(width, Joints.Visible ? 236 : tool.AnimationVisible ? 280 : 64);
             // Scale just the animation interior on narrower windows; the status remains readable.
@@ -140,6 +149,8 @@ namespace Protobot.Simulation {
             double time = model?.Time ?? 0;
             double progress = duration <= 0 ? 0 : model?.HasWinch == true || model?.HasAuthoredJoints == true ? (time - start) / duration : ((time % duration) + duration) % duration / duration;
             timeline.interactable = model != null && duration > 0;
+            clearance.interactable = model != null;
+            clearance.GetComponentInChildren<Text>().text = model?.ChecksInterference == true ? "Interference check on" : "Check interference";
             clock.text = model == null ? "Select a motor, gear or shaft to animate" : model.HasWinch ?
                 $"Load axis  {model.WinchTravelAxis.ToString("F2")}   ·   {start * 90:0.##}° to {model.TimelineEnd * 90:0.##}°" :
                 $"{time / tool.Speed:0.00}s   /   {duration / tool.Speed:0.##}s {(model.HasFiniteLoop ? "loop" : "window")}    ·    ticks mark complete turns";

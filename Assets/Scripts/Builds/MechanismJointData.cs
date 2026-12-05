@@ -6,7 +6,7 @@ using Protobot.Simulation;
 using UnityEngine;
 
 namespace Protobot.Builds {
-    public enum MechanismJointKind { Fixed, Hinge, Slider }
+    public enum MechanismJointKind { Fixed, Hinge, Slider, Clutch }
 
     [Serializable]
     public sealed class MechanismJointData {
@@ -15,6 +15,8 @@ namespace Protobot.Builds {
         public PlacementAnchorData parentFrame, childFrame;
         public bool limited;
         public float minimum, maximum;
+
+        public bool CanDrive => kind is MechanismJointKind.Hinge or MechanismJointKind.Slider;
 
         public static MechanismJointData At(MechanismJointKind kind, SavedObject parent, SavedObject child, Pose frame,
             bool limited = false, float minimum = 0, float maximum = 0) => new() {
@@ -42,7 +44,8 @@ namespace Protobot.Builds {
 
         internal bool Valid() => !string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(child) && child != parent &&
             Enum.IsDefined(typeof(MechanismJointKind), kind) && ValidFrame(parentFrame) && ValidFrame(childFrame) &&
-            (!limited || kind != MechanismJointKind.Fixed && Finite(minimum) && Finite(maximum) && minimum <= maximum &&
+            (kind != MechanismJointKind.Clutch || !string.IsNullOrEmpty(parent)) &&
+            (!limited || CanDrive && Finite(minimum) && Finite(maximum) && minimum <= maximum &&
                 (kind != MechanismJointKind.Hinge || minimum > -180 && maximum < 180));
 
         private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);

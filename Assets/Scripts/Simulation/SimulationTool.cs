@@ -237,7 +237,27 @@ namespace Protobot.Simulation {
 
         public void SetSpeed(float value) { if (IsTypingRotation || committing) return; speed = Mathf.Clamp(value, .1f, 4); panel?.Refresh(); }
         public void Seek(double seconds) { if (simulation == null || IsTypingRotation || committing) return; playing = false; simulation.Evaluate(seconds); panel?.Refresh(); }
-        public void ResetMotion() { if (!active) return; Seek(0); }
+        public void ResetMotion() {
+            if (!active || simulation == null || IsTypingRotation || committing) return;
+            playing = false;
+            simulation.Restore();
+            simulation.Evaluate(0);
+            panel?.Refresh();
+        }
+        public void ToggleInterference() {
+            if (simulation == null || IsTypingRotation || committing) return;
+            playing = false;
+            simulation.SetInterferenceCheck(!simulation.ChecksInterference);
+            panel?.Refresh();
+        }
+
+        public void ToggleClutch() {
+            if (simulation?.HasClutch != true || IsTypingRotation || committing) return;
+            playing = false;
+            simulation.SetClutchEngaged(!simulation.ClutchEngaged);
+            panel?.RebuildTracks();
+        }
+
         public void TogglePawl() {
             if (simulation?.HasWinchPawl != true || IsTypingRotation || committing) return;
             playing = false;
@@ -438,7 +458,7 @@ namespace Protobot.Simulation {
                 $"Enter: set pose · Esc: revert\n{reference}\n{next}    Invalid input: mouse control");
         }
 
-        internal string Status => simulation?.ConflictStatus ?? status;
+        internal string Status => simulation?.ConflictStatus ?? simulation?.ContactStatus ?? status;
         private string RotationHint => simulation?.DriverRotates == true ? " · /: rotation" : "";
         internal string ControlsText => animation
             ? $"Timeline: scrub · Set pose: keep changes{RotationHint} · Esc: revert · {activateInput.GetCurrentKeybind()}: manual"

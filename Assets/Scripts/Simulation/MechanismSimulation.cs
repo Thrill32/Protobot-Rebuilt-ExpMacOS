@@ -22,7 +22,7 @@ namespace Protobot.Simulation {
         }
         private sealed class Port {
             public GameObject body;
-            public Vector3 center, axis;
+            public Vector3 center, axis, contactCenter;
             public Shaft shaft;
             public Motor motor;
             public SimulationPart gear;
@@ -31,7 +31,15 @@ namespace Protobot.Simulation {
             public bool explicitLinear;
             public bool Linear => explicitLinear || gear != null && gear.IsLinear;
         }
-        private sealed class Edge { public Port from, to; public double factor; public Node frame; }
+        private sealed class Edge {
+            public Port from, to;
+            public double factor;
+            public Node frame;
+            public string clutchId;
+            public bool axialSlip;
+            public Dictionary<Node, double> terms;
+            public Port Rack => from.gear?.IsLinear == true ? from : to.gear?.IsLinear == true ? to : null;
+        }
         private sealed class Node {
             public readonly List<GameObject> bodies = new();
             public readonly List<Edge> edges = new();
@@ -72,7 +80,7 @@ namespace Protobot.Simulation {
         public double DriverDegrees => Time * 90;
         public double GlobalDriverDegrees => PositiveTurn(InitialDriverAngle + DriverDegrees);
         public static bool IsDriver(GameObject body) => IsMechanicalDriver(body) || body != null &&
-            MechanismJoints.ForPart(body.GetComponent<SavedObject>()).Any(joint => joint.kind != Builds.MechanismJointKind.Fixed);
+            MechanismJoints.ForPart(body.GetComponent<SavedObject>()).Any(joint => joint.CanDrive);
 
         private static bool IsMechanicalDriver(GameObject body) => body != null &&
             (body.GetComponent<Motor>() != null || body.GetComponent<Shaft>() != null || body.GetComponent<SimulationPart>() != null);
@@ -128,6 +136,7 @@ namespace Protobot.Simulation {
                 if (p.shaft != null) { p.center = body.transform.position; p.axis = body.transform.forward; }
                 else if (p.motor != null && p.motor.ShaftHole != null) { p.center = p.motor.ShaftHole.transform.position; p.axis = p.motor.ShaftHole.transform.forward; }
                 else if (p.gear != null) {
+                    p.contactCenter = p.gear.ContactCenter;
                     p.clamp = p.gear.ClampBore;
                     p.center = p.clamp != null ? p.clamp.transform.position : p.gear.Center;
                     p.axis = p.clamp != null ? p.clamp.transform.forward : p.Linear ? p.gear.Travel : p.gear.Axis;
@@ -138,28 +147,44 @@ namespace Protobot.Simulation {
             var shafts = ports.Where(p => p.shaft != null).ToArray();
             var hubs = ports.Where(p => p.gear != null && !p.Linear).ToArray();
             var bores = shafts.ToDictionary(shaft => shaft, shaft => shaft.shaft.GetSimulationBores().ToArray());
+            var splines = new List<(Port shaft, Port hub)>();
             foreach (var shaft in shafts) {
                 foreach (var bore in bores[shaft].Where(bore => KeysShaft(shaft, bore))) {
+                    var hub = hubs.FirstOrDefault(port => port.body == bore.holeData.part);
+                    if (hub != null && bore.holeType == HoleCollider.HoleType.Normal && authored.Any(joint =>
+                        IsKeyedGuide(joint, shaft, hub, savedBodies))) {
+                        if (!splines.Contains((shaft, hub))) splines.Add((shaft, hub));
+                        continue;
+                    }
                     Union(shaft.body, bore.holeData.part);
-                    var hub = hubs.FirstOrDefault(port => port.body == bore.holeData.part && port.clamp == bore);
-                    if (hub == null) continue;
+                    if (hub?.clamp != bore) continue;
                     hub.center = shaft.center;
                     hub.axis = shaft.axis * Mathf.Sign(Vector3.Dot(hub.axis, shaft.axis));
                 }
                 if (shaft.shaft.IsHighStrength)
-                    foreach (var follower in shaft.shaft.GetKeyedFollowers(shaft.shaft.GetGrippingClamps())) Union(shaft.body, follower);
+                    foreach (var follower in shaft.shaft.GetKeyedFollowers(shaft.shaft.GetGrippingClamps()))
+                        if (!splines.Any(pair => pair.shaft == shaft && pair.hub.body == follower)) Union(shaft.body, follower);
             }
             var nodes = bodies.GroupBy(Root).ToDictionary(g => g.Key, g => {
                 var node = new Node(); node.bodies.AddRange(g); return node;
             });
             foreach (var port in ports) port.node = port.motor != null ? new Node() : nodes[Root(port.body)];
             var links = new List<Edge>();
-            Edge Link(Port a, Port b, double factor) {
-                var edge = new Edge { from = a, to = b, factor = factor };
+            Edge Link(Port a, Port b, double factor, bool axialSlip = false, string clutch = null) {
+                var edge = new Edge { from = a, to = b, factor = factor, axialSlip = axialSlip, clutchId = clutch };
                 links.Add(edge);
                 a.node.edges.Add(edge);
                 b.node.edges.Add(new Edge { from = b, to = a, factor = 1 / factor });
                 return edge;
+            }
+            foreach (var (shaft, hub) in splines)
+                Link(shaft, hub, Math.Sign(Vector3.Dot(shaft.axis, hub.axis)), axialSlip: true);
+            foreach (var clutch in authored.Where(joint => joint.kind == Builds.MechanismJointKind.Clutch)) {
+                var input = ports.FirstOrDefault(port => port.body == savedBodies[clutch.parent].gameObject);
+                var output = ports.FirstOrDefault(port => port.body == savedBodies[clutch.child].gameObject);
+                if (input == null || output == null || input.Linear || output.Linear || input.node == output.node ||
+                    !SameAxis(input.center, input.axis, output.center, output.axis)) continue;
+                Link(input, output, Math.Sign(Vector3.Dot(input.axis, output.axis)), axialSlip: true, clutch: clutch.id);
             }
             var motors = ports.Where(p => p.motor != null).ToArray();
             var sockets = new Dictionary<Port, Port>();
@@ -248,6 +273,7 @@ namespace Protobot.Simulation {
                 }
             }
             result.poseOrder = result.tracks.OrderBy(track => Depth(track.body.transform)).ToArray();
+            result.interferenceBodies = bodies.ToDictionary(body => body, NodeOf);
             return result;
         }
 
@@ -303,8 +329,9 @@ namespace Protobot.Simulation {
 
         public bool Advance(double seconds) {
             bool reverse = winch?.PayoutSpeed > 0;
+            double previous = Time;
             Evaluate(Time + (reverse ? -seconds : seconds));
-            return !HasConflict && (winch == null || (reverse ? Time > winch.MinTime : Time < winch.MaxTime));
+            return !HasConflict && Time != previous && (winch == null || (reverse ? Time > winch.MinTime : Time < winch.MaxTime));
         }
         private static bool Live(GameObject body) => body != null && body.activeInHierarchy && !body.IsDeleted() && body.layer != Placement.PLACEMENT_LAYER;
         // Relative values retain full turns: 360 degrees of a 12T driver is
@@ -323,20 +350,30 @@ namespace Protobot.Simulation {
         private static double PositiveTurn(double degrees) => (degrees % 360 + 360) % 360;
         public void Evaluate(double seconds) {
             if (WinchStatus != null) return;
+            bool atStop = false;
+            if (linkage != null && !double.IsNaN(seconds) && !double.IsInfinity(seconds)) {
+                double requested = seconds;
+                seconds = Math.Clamp(seconds, linkage.MinimumInput / LinkageUnits, linkage.MaximumInput / LinkageUnits);
+                atStop = requested != seconds;
+            }
             if (winch != null) seconds = Math.Max(winch.MinTime, Math.Min(winch.MaxTime, seconds));
-            if (!EvaluateFrames(seconds)) return;
+            if (!EvaluateSweep(seconds)) return;
             Time = seconds;
             linkage?.Accept();
+            AcceptContacts();
+            if (atStop) ContactStatus = "Joint against its travel stop";
+            else if (acceptedCoordinates == null) ContactStatus = null;
             foreach (var track in poseOrder) {
                 if (track.body == null) continue;
-                Pose displacement = track.nodeIndex >= 0 ? motions[track.nodeIndex] :
-                    Compose(frames[winchDrum.index], LocalMotion(track.center, track.axis, track.linear,
-                        track.winchLoad ? winch.LoadDisplacement(RopeTravel) : seconds * 90 * track.ratio));
+                Pose displacement = Displacement(track, seconds);
                 track.body.transform.SetPositionAndRotation(Point(displacement, track.start.position), displacement.rotation * track.start.rotation);
             }
             foreach (var (route, first, link, distancePerTurn) in chains)
-                if (route != null) route.SetTravel((float)(seconds / 4 * RelativeTurnRate(first, link.frame) * distancePerTurn));
+                if (route != null) route.SetTravel((float)(RelativeMotion(first, link.frame).Sum(term => Coordinate(term.node, seconds) * term.sign) / 360 * distancePerTurn));
         }
+        private Pose Displacement(Track track, double seconds) => track.nodeIndex >= 0 ? motions[track.nodeIndex] :
+            Compose(frames[winchDrum.index], LocalMotion(track.center, track.axis, track.linear,
+                track.winchLoad ? winch.LoadDisplacement(seconds * winch.PayoutSpeed) : seconds * 90 * track.ratio));
         private static int Depth(Transform transform) { int depth = 0; while (transform.parent != null) { depth++; transform = transform.parent; } return depth; }
         public void Restore() {
             foreach (var track in poseOrder)
@@ -345,6 +382,7 @@ namespace Protobot.Simulation {
                 if (route != null) route.SetTravel(0);
             Time = 0;
             linkage?.Reset();
+            ResetContacts();
         }
         public bool TryGetOriginal(GameObject body, out Pose pose) {
             var track = tracks.FirstOrDefault(t => t.body == body); pose = track != null ? track.start : default; return track != null;

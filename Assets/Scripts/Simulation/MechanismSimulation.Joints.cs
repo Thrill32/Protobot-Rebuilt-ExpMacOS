@@ -24,13 +24,21 @@ namespace Protobot.Simulation {
             return followers;
         }
 
+        private static bool IsKeyedGuide(MechanismJointData joint, Port shaft, Port hub, IReadOnlyDictionary<string, SavedObject> byId) {
+            if (joint.kind != MechanismJointKind.Slider || string.IsNullOrEmpty(joint.parent) ||
+                byId[joint.parent].gameObject != shaft.body || byId[joint.child].gameObject != hub.body) return false;
+            var frame = MechanismJointData.WorldFrame(byId[joint.parent], joint.parentFrame);
+            return SameAxis(shaft.center, shaft.axis, frame.position, frame.rotation * Vector3.forward);
+        }
+
         private Port AttachExplicit(GameObject driver, string jointId, MechanismJointData[] authored,
             IReadOnlyDictionary<string, SavedObject> byId, Func<GameObject, Node> nodeOf, int worldIndex, Port inferred) {
             if (authored.Length == 0) return inferred;
             var sourceId = driver.GetComponent<SavedObject>().ConnectionId;
-            foreach (var joint in authored.Where(joint => joint.kind == MechanismJointKind.Fixed && string.IsNullOrEmpty(joint.parent)))
+            var joints = authored.Where(joint => joint.kind != MechanismJointKind.Clutch).ToArray();
+            foreach (var joint in joints.Where(joint => joint.kind == MechanismJointKind.Fixed && string.IsNullOrEmpty(joint.parent)))
                 nodeOf(byId[joint.child].gameObject).grounded = true;
-            var choices = authored.Where(joint => joint.child == sourceId && joint.kind != MechanismJointKind.Fixed).ToArray();
+            var choices = joints.Where(joint => joint.child == sourceId && joint.CanDrive).ToArray();
             if (choices.Length == 0) return inferred;
             var selected = jointId == null && choices.Length == 1 ? choices[0] : choices.FirstOrDefault(joint => joint.id == jointId);
             if (selected == null) {
@@ -41,7 +49,7 @@ namespace Protobot.Simulation {
             // Collect through parts before adding the world node. Separate machines can
             // share ground without putting every mechanism in the same solve.
             var component = new HashSet<Node> { nodeOf(driver) };
-            var resolved = authored.Select(joint => (
+            var resolved = joints.Select(joint => (
                 joint, parent: string.IsNullOrEmpty(joint.parent) ? null : byId[joint.parent].gameObject, child: byId[joint.child].gameObject))
                 .Select(entry => (entry.joint, entry.parent, entry.child,
                     a: entry.parent == null ? null : nodeOf(entry.parent), b: nodeOf(entry.child))).ToArray();

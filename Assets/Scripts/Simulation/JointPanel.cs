@@ -100,7 +100,7 @@ namespace Protobot.Simulation {
         }
 
         private void CycleKind() {
-            kind = (MechanismJointKind)(((int)kind + 1) % 3);
+            kind = (MechanismJointKind)(((int)kind + 1) % 4);
             if (kind == MechanismJointKind.Fixed) {
                 frame = null;
                 world = true;
@@ -119,16 +119,16 @@ namespace Protobot.Simulation {
             axisLabel.text = "Axis " + "XYZ"[axis];
             frameLabel.text = "Frame  " + (world ? "World" : frame != null ? MechanismSimulation.PartLabel(frame.gameObject) : "—");
             partLabel.text = "Moving part  " + (part != null ? MechanismSimulation.PartLabel(part.gameObject) : "—");
-            bool movable = kind != MechanismJointKind.Fixed;
+            bool movable = kind is MechanismJointKind.Hinge or MechanismJointKind.Slider;
             limitsLabel.text = movable ? $"Travel limits ({(kind == MechanismJointKind.Hinge ? "degrees" : "inches")}, optional)" : "";
             minimum.gameObject.SetActive(movable);
             maximum.gameObject.SetActive(movable);
-            apply.interactable = part != null && (world || frame != null && frame != part);
+            apply.interactable = part != null && (world ? kind != MechanismJointKind.Clutch : frame != null && frame != part);
             selectedLabel.text = existing.Length == 0 ? "No joints on this moving part" :
                 $"Joint {index + 1} of {existing.Length}  ·  {existing[index].kind}" +
                 (existing[index].limited ? $"  [{existing[index].minimum:g}, {existing[index].maximum:g}]" : "");
             next.interactable = existing.Length > 1;
-            drive.interactable = existing.Length > 0 && existing[index].kind != MechanismJointKind.Fixed;
+            drive.interactable = existing.Length > 0 && existing[index].CanDrive;
             remove.interactable = existing.Length > 0;
             feedback.text = message ?? (pickingFrame ? "Pick a frame or bore in the viewport, or choose World frame." :
                 "Pick the moving part. A bore pick uses its center and axis.");
@@ -137,7 +137,7 @@ namespace Protobot.Simulation {
         private void Add() {
             if (part == null || !world && (frame == null || frame == part)) return;
             float min = 0, max = 0;
-            bool limited = kind != MechanismJointKind.Fixed && (minimum.text.Length > 0 || maximum.text.Length > 0);
+            bool limited = kind is (MechanismJointKind.Hinge or MechanismJointKind.Slider) && (minimum.text.Length > 0 || maximum.text.Length > 0);
             if (limited && (!float.TryParse(minimum.text, NumberStyles.Float, CultureInfo.InvariantCulture, out min) ||
                 !float.TryParse(maximum.text, NumberStyles.Float, CultureInfo.InvariantCulture, out max) || min > 0 || max < 0 ||
                 kind == MechanismJointKind.Hinge && (min <= -180 || max >= 180))) {

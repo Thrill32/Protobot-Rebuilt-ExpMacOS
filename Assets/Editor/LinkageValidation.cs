@@ -147,8 +147,10 @@ namespace ProtobotEditorTools {
             linearDriver.Evaluate(-.4);
             Require(!linearDriver.HasConflict, linearDriver.ConflictStatus);
             Near(slider.transform.position, World(sliderStart + Vector2.left * .4f), "prescribed slider travel");
-            linearDriver.Evaluate(.3);
-            Require(linearDriver.HasConflict && linearDriver.ConflictStatus.Contains("limit"), "Prescribed travel exceeded the limits.");
+            linearDriver.Evaluate(-1.2);
+            Require(!linearDriver.HasConflict && linearDriver.ContactStatus?.Contains("stop") == true,
+                "The slider did not settle at the direct travel stop.");
+            Near(slider.transform.position, World(sliderStart + Vector2.left * .9f), "slider stop pose");
             linearDriver.Restore();
             PosesAre(baseline);
         }

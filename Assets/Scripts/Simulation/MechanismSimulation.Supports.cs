@@ -174,29 +174,13 @@ namespace Protobot.Simulation {
             return frame == null;
         }
 
+        private Node transmissionInput;
+        private double transmissionRate;
+
         private bool ResolveTransmission(List<Edge> links, Port source) {
             transmissions = links.Where(edge => CanDrive(edge.from) || CanDrive(edge.to)).ToArray();
-            // Relative tooth motion is measured in the frame carrying the mesh.
-            // A centered sun or motor output can share a moving mesh even when its
-            // own support is outside that frame. Subtract that carrier's turn.
-            var equations = new List<Dictionary<Node, double>>();
-            var values = new List<double>();
-            void AddEquation(Dictionary<Node, double> terms, double value) {
-                foreach (var row in equations.Select((coefficients, i) => (coefficients, i))) {
-                    var pivot = row.coefficients.First().Key;
-                    if (!terms.TryGetValue(pivot, out double factor)) continue;
-                    foreach (var term in row.coefficients) AddTerm(terms, term.Key, -factor * term.Value);
-                    value -= factor * values[row.i];
-                }
-                if (terms.Count == 0) {
-                    if (Math.Abs(value) > .0001) ConflictStatus = "The mechanism has conflicting transmission ratios.";
-                    return;
-                }
-                double coefficient = terms.First().Value;
-                equations.Add(terms.ToDictionary(term => term.Key, term => term.Value / coefficient));
-                values.Add(value / coefficient);
-            }
-            AddEquation(new Dictionary<Node, double> { [source.node] = 1 }, source.node.ratio);
+            transmissionInput = source.node;
+            transmissionRate = source.node.ratio;
             foreach (var edge in transmissions) {
                 var a = edge.from.node.carrier;
                 var b = edge.to.node.carrier;
@@ -206,21 +190,52 @@ namespace Protobot.Simulation {
                     // geometry is checked at evaluation before any poses are applied.
                     edge.frame = a ?? b;
                 }
-                var terms = new Dictionary<Node, double>();
+                edge.terms = new Dictionary<Node, double>();
                 AddPort(edge.from, -edge.factor);
                 AddPort(edge.to, 1);
-                AddEquation(terms, 0);
 
                 void AddPort(Port port, double factor) {
-                    foreach (var (node, sign) in RelativeMotion(port, edge.frame)) AddTerm(terms, node, factor * sign);
+                    foreach (var (node, sign) in RelativeMotion(port, edge.frame)) AddTerm(edge.terms, node, factor * sign);
                 }
             }
-            foreach (var node in frameOrder.Where(node => node.assigned)) node.ratio = 0;
+            InitializeContacts();
+            var rates = new double[frameOrder.Length];
+            if (!SolveTransmission(rates, inactiveContacts)) return false;
+            foreach (var node in frameOrder) node.ratio = rates[node.index];
+            return true;
+        }
+
+        private bool SolveTransmission(double[] rates, ISet<Edge> inactive) {
+            // Relative tooth motion is measured in the frame carrying the mesh.
+            // A centered sun or motor output can share a moving mesh even when its
+            // own support is outside that frame. Subtract that carrier's turn.
+            var equations = new List<Dictionary<Node, double>>();
+            var values = new List<double>();
+            bool AddEquation(Dictionary<Node, double> terms, double value) {
+                for (int i = 0; i < equations.Count; i++) {
+                    var row = equations[i];
+                    if (!terms.TryGetValue(row.First().Key, out double factor)) continue;
+                    foreach (var term in row) AddTerm(terms, term.Key, -factor * term.Value);
+                    value -= factor * values[i];
+                }
+                if (terms.Count == 0) return Math.Abs(value) <= .0001;
+                double coefficient = terms.First().Value;
+                equations.Add(terms.ToDictionary(term => term.Key, term => term.Value / coefficient));
+                values.Add(value / coefficient);
+                return true;
+            }
+            AddEquation(new Dictionary<Node, double> { [transmissionInput] = 1 }, transmissionRate);
+            foreach (var edge in transmissions) {
+                if (inactive?.Contains(edge) == true || AddEquation(new Dictionary<Node, double>(edge.terms), 0)) continue;
+                ConflictStatus = "The mechanism has conflicting transmission ratios.";
+                return false;
+            }
+            Array.Clear(rates, 0, rates.Length);
             for (int i = equations.Count - 1; i >= 0; i--) {
                 var row = equations[i];
-                row.First().Key.ratio = values[i] - row.Skip(1).Sum(term => term.Key.ratio * term.Value);
+                rates[row.First().Key.index] = values[i] - row.Skip(1).Sum(term => rates[term.Key.index] * term.Value);
             }
-            return !HasConflict;
+            return true;
         }
 
         private static IEnumerable<(Node node, double sign)> RelativeMotion(Port port, Node meshFrame) {
@@ -231,9 +246,6 @@ namespace Protobot.Simulation {
                     yield return (frame, -Math.Sign(Vector3.Dot(port.axis, frame.axis)));
         }
 
-        private static double RelativeTurnRate(Port port, Node meshFrame) =>
-            RelativeMotion(port, meshFrame).Sum(term => term.node.ratio * term.sign);
-
         private static void AddTerm(Dictionary<Node, double> terms, Node node, double value) {
             terms.TryGetValue(node, out double previous);
             double total = previous + value;
@@ -241,7 +253,7 @@ namespace Protobot.Simulation {
             else terms[node] = total;
         }
 
-        private bool EvaluateFrames(double seconds) {
+        private bool EvaluateFrames(double seconds, double[] coordinates = null, ISet<Edge> inactive = null) {
             ConflictStatus = null;
             if (!EvaluateLinkage(seconds)) return false;
             foreach (var node in frameOrder) {
@@ -253,12 +265,13 @@ namespace Protobot.Simulation {
                     motions[node.index] = linkage.Motion(node.index);
                     continue;
                 }
-                if (node.grounded && Math.Abs(seconds * node.ratio) > 1e-8) {
+                double coordinate = coordinates?[node.index] ?? seconds * 90 * node.ratio;
+                if (node.grounded && Math.Abs(coordinate) > 1e-8) {
                     ConflictStatus = PartLabel(node.bodies[0]) + " is fixed to the world and cannot be driven.";
                     return false;
                 }
                 motions[node.index] = node.assigned
-                    ? Compose(frame, LocalMotion(node.center, node.axis, node.linear, seconds * 90 * node.ratio))
+                    ? Compose(frame, LocalMotion(node.center, node.axis, node.linear, coordinate))
                     : frame;
             }
 
@@ -309,10 +322,11 @@ namespace Protobot.Simulation {
             }
 
             foreach (var edge in transmissions) {
+                if (inactive?.Contains(edge) == true) continue;
                 var frame = edge.frame == null ? Identity : motions[edge.frame.index];
                 bool spur = edge.from.gear?.kind == DriveKind.Spur && edge.to.gear?.kind == DriveKind.Spur;
                 bool socket = edge.from.motor != null || edge.to.motor != null;
-                if (MaintainsContact(edge.from, frame, spur || socket) && MaintainsContact(edge.to, frame, spur || socket)) {
+                if (MaintainsContact(edge.from, frame, spur || socket || edge.axialSlip) && MaintainsContact(edge.to, frame, spur || socket || edge.axialSlip)) {
                     if (!spur) continue;
                     var a = Point(motions[edge.from.node.index], edge.from.center);
                     var b = Point(motions[edge.to.node.index], edge.to.center);
