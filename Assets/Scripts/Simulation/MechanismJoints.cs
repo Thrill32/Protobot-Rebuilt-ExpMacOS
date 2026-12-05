@@ -9,6 +9,7 @@ namespace Protobot.Simulation {
         private static MechanismJointData[] joints = Array.Empty<MechanismJointData>();
 
         internal static bool HasJoints => joints.Length > 0;
+        internal static bool References(SavedObject body) => joints.Any(joint => joint.MemberIds.Contains(body.ConnectionId));
 
         public static MechanismJointData[] Capture(ISet<string> members) => joints
             .Where(joint => joint.MemberIds.All(members.Contains))

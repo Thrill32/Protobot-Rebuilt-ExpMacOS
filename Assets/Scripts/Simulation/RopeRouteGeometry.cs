@@ -7,7 +7,8 @@ namespace Protobot.Simulation {
     /// <summary>Open signed tangents and circular wraps from the drum to a fixed attachment.</summary>
     internal static class RopeRouteGeometry {
         internal const float Diameter = RopeGroove.KitRopeDiameter;
-        private const float PlaneSlop = .035f;
+        internal const float PlaneSlop = .035f;
+        internal const float ParallelDot = .995f;
         private const float ClearanceSlop = .0002f;
         private const float ArcStep = 4f;
 
@@ -95,7 +96,7 @@ namespace Protobot.Simulation {
             for (int i = 0; i < count; i++) {
                 var groove = grooves[i];
                 if (!Finite(groove.center) || !Finite(groove.axis) ||
-                    Mathf.Abs(Vector3.Dot(groove.axis, normal)) < .995f ||
+                    Mathf.Abs(Vector3.Dot(groove.axis, normal)) < ParallelDot ||
                     Mathf.Abs(Vector3.Dot(groove.center - origin, normal)) > PlaneSlop) return false;
                 radii[i] = groove.radius;
                 if (!Finite(radii[i]) || radii[i] <= 0) return false;

@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using Protobot.Builds;
+using Protobot.Collaboration;
+using Protobot.StateSystems;
 using Protobot.Tools;
 using UnityEngine;
 using UnityEngine.UI;
@@ -20,8 +23,15 @@ namespace Protobot.Simulation {
         private readonly Material material;
         private readonly RopeVisual ropeVisual;
         private readonly RopeRoutingDraft rope;
+        private readonly CanvasGroup ropeControls;
+        private readonly RectTransform ropeViewport, alignmentCard;
+        private readonly Text alignmentText;
+        private readonly Button reviewAlignment;
         private RopeRoutingDraft.Pick pick;
         private string pickError;
+        private SavedObject preferredAlignment, dismissedAlignment;
+        private Part sharedAlignment;
+        private long alignmentRevision;
         private bool viewportClick, navigatedDuringPress;
         private readonly List<RectTransform> markers = new();
         private readonly ChainLoop original;
@@ -89,6 +99,7 @@ namespace Protobot.Simulation {
                 : "Order the numbered sprockets around the closed chain.\nOuter wraps enclose; inner wraps bend around an idler.\nUse the preview, then Apply. Escape cancels.",
                 new Vector2(16, -48), new Vector2(508, 64), 13);
             if (IsRope) {
+                ropeControls = panel.gameObject.AddComponent<CanvasGroup>();
                 Button(panel, "Pick Drum", "Pick drum point", 16, -119, 118, () => BeginPick(RopeRoutingDraft.Pick.Drum));
                 Button(panel, "Pick End", "Pick end point", 143, -119, 112, () => BeginPick(RopeRoutingDraft.Pick.End));
                 Button(panel, "Add Pulley", "Add pulley", 264, -119, 100, () => BeginPick(RopeRoutingDraft.Pick.Pulley));
@@ -99,6 +110,7 @@ namespace Protobot.Simulation {
             status = Label(panel, "Route status", "", new Vector2(16, IsRope ? -192 : -156), new Vector2(508, 58), 13);
             var viewport = Rect(IsRope ? "Rope parts" : "Sprockets", panel, Vector2.up, Vector2.up,
                 new Vector2(16, IsRope ? -252 : -220), new Vector2(508, IsRope ? 298 : 330));
+            if (IsRope) ropeViewport = viewport;
             Background(viewport, new Color(0, 0, 0, .15f)); viewport.gameObject.AddComponent<RectMask2D>();
             content = Rect("Route rows", viewport, Vector2.up, Vector2.up, Vector2.zero, new Vector2(508, 0));
             var scroll = viewport.gameObject.AddComponent<ScrollRect>(); scroll.content = content; scroll.viewport = viewport;
@@ -106,6 +118,20 @@ namespace Protobot.Simulation {
             apply = Button(panel, "Apply", "Apply route", 16, -568, 145, Apply);
             Button(panel, "Cancel", "Cancel", 175, -568, 100, Dispose);
             if (original != null || rope?.original != null) Button(panel, "Remove", IsRope ? "Remove rope" : "Remove chain", 356, -568, 152, Remove);
+            if (IsRope) {
+                alignmentCard = Rect("Alignment prompt", panel, Vector2.up, Vector2.up, new Vector2(16, -252), new Vector2(508, 82));
+                Background(alignmentCard, new Color(.14f, .19f, .23f));
+                alignmentText = Label(alignmentCard, "Proposed alignment", "", new Vector2(10, -3), new Vector2(488, 38), 13);
+                Button(alignmentCard, "Align Part", "Move into plane", 10, -42, 140, AlignPart);
+                Button(alignmentCard, "Keep Pose", "Keep current pose", 158, -42, 150, () => {
+                    dismissedAlignment = rope.FindAlignment(preferredAlignment).body;
+                    Refresh();
+                });
+                reviewAlignment = Button(panel, "Review Alignment", "Review alignment…", 365, -155, 159, () => {
+                    dismissedAlignment = null;
+                    Refresh();
+                });
+            }
             preview = new GameObject(IsRope ? "Rope route preview" : "Chain route preview") { layer = LayerMask.NameToLayer("Ignore Raycast") };
             if (IsRope) ropeVisual = preview.AddComponent<RopeVisual>();
             else {
@@ -133,6 +159,7 @@ namespace Protobot.Simulation {
         private void BeginPick(RopeRoutingDraft.Pick target) {
             pick = target;
             pickError = null;
+            dismissedAlignment = null;
             Refresh();
         }
 
@@ -152,13 +179,18 @@ namespace Protobot.Simulation {
         }
 
         private bool PickPart() {
-            if (pick == RopeRoutingDraft.Pick.None) return false;
+            if (pick == RopeRoutingDraft.Pick.None || sharedAlignment != null) return false;
             var camera = PivotCamera.Main?.camera;
             if (camera == null) return false;
             Physics.SyncTransforms();
             Physics.Raycast(camera.ScreenPointToRay(MouseInput.Position), out var hit, Mathf.Infinity,
                 LayerMask.GetMask("Default", "HoleCollisions"), QueryTriggerInteraction.Ignore);
             if (!rope.Attach(pick, hit, out pickError)) return false;
+            preferredAlignment = pick switch {
+                RopeRoutingDraft.Pick.Pulley => rope.pulleys[^1],
+                RopeRoutingDraft.Pick.End => rope.EndBody,
+                _ => null
+            };
             pick = RopeRoutingDraft.Pick.None;
             Rebuild();
             return true;
@@ -228,6 +260,7 @@ namespace Protobot.Simulation {
         }
 
         private void RefreshRope() {
+            if (sharedAlignment != null) return;
             if (rope.drum == null || !rope.drum.gameObject.activeInHierarchy || !CollaborationSession.CanEdit) { Dispose(); return; }
             bool hasContour = rope.TryPreview(out var contour, out var reason);
             bool hasLength = ChainRouteGeometry.Finite(rope.availableLength) && rope.availableLength > 0;
@@ -246,11 +279,65 @@ namespace Protobot.Simulation {
                 _ => !hasLength ? "Enter a positive available rope length." : reason
             };
             status.text = length + "\n" + (pickError ?? prompt);
+            RefreshAlignment();
             PositionMarker(0, rope.Start.part == null ? rope.drum.GetComponent<RopeGroove>().Center :
                 rope.Start.WorldPoint(rope.drum));
             for (int i = 0; i < rope.pulleys.Count; i++)
                 PositionMarker(i + 1, rope.pulleys[i] != null ? rope.pulleys[i].GetComponent<RopeGroove>().Center : null);
             PositionMarker(markers.Count - 1, rope.EndBody != null ? rope.End.WorldPoint(rope.EndBody) : null);
+        }
+
+        private void RefreshAlignment() {
+            var alignment = pick == RopeRoutingDraft.Pick.None ? rope.FindAlignment(preferredAlignment) : default;
+            bool found = alignment.body != null;
+            bool show = found && alignment.body != dismissedAlignment;
+            if (alignmentCard.gameObject.activeSelf != show) {
+                alignmentCard.gameObject.SetActive(show);
+                ropeViewport.anchoredPosition = new Vector2(16, show ? -342 : -252);
+                ropeViewport.sizeDelta = new Vector2(508, show ? 208 : 298);
+            }
+            reviewAlignment.gameObject.SetActive(found && !show);
+            if (!show) return;
+            string name = alignment.pulley != null ? $"Pulley at point {rope.pulleys.IndexOf(alignment.body) + 2}" : "End attachment";
+            float tilt = alignment.Angle;
+            string angle = tilt > .05f ? $" and {tilt:0.#}° off-axis" : "";
+            alignmentText.text = $"{name} is {Mathf.Abs(alignment.offset):0.###} in from the drum plane{angle}. Move the part to align it?";
+        }
+
+        internal bool AcceptsAlignment(Transaction transaction) => sharedAlignment != null && transaction?.kind == "SetPoses" &&
+            transaction.expectedRevision == alignmentRevision && transaction.writes.Length == 1 && transaction.writes[0].id == sharedAlignment.id;
+
+        private async void AlignPart() {
+            if (disposed || sharedAlignment != null || !CollaborationSession.CanEdit || pick != RopeRoutingDraft.Pick.None) return;
+            var alignment = rope.FindAlignment(preferredAlignment);
+            if (alignment.body == null || alignment.body == dismissedAlignment) return;
+            if (!rope.TryAlignedPose(alignment, out var pose, out pickError)) { Refresh(); return; }
+            var body = alignment.body.gameObject;
+            if (CollaborationSession.IsShared) {
+                var write = CollaborationScene.CapturePreview(body, pose, compact: false);
+                sharedAlignment = write;
+                alignmentRevision = CollaborationSession.CommittedRevision;
+                valid = false;
+                ropeControls.interactable = false;
+                status.text = "Aligning part in the room…";
+                var dependencies = CollaborationSession.Versions(new[] { write.id, rope.drum.ConnectionId });
+                bool accepted = await CollaborationSession.CommitResolvedPosesAsync(new[] { write }, dependencies, alignmentRevision);
+                while (accepted && !disposed && CollaborationSession.IsShared && CollaborationSession.CommittedRevision <= alignmentRevision)
+                    await Task.Yield();
+                if (disposed) return;
+                sharedAlignment = null;
+                ropeControls.interactable = true;
+                if (!accepted) pickError = "The room did not accept the alignment.";
+            }
+            else {
+                var affected = HoleDetector.GetAffectedDetectors(body);
+                StateSystem.AddElement(new ObjectElement(body));
+                body.transform.SetPositionAndRotation(pose.position, pose.rotation);
+                HoleDetector.RefreshPart(body, affected);
+                StateSystem.AddState(new ObjectElement(body));
+            }
+            rope.Invalidate();
+            Refresh();
         }
 
         private void PositionMarker(int index, Vector3? world) {

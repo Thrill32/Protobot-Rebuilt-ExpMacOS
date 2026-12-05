@@ -337,7 +337,7 @@ namespace Protobot {
                         // Apply this revision even if the network thread has already received later edits.
                         var next = connected.Materialize(DocumentModel.Reduce(committed, edit.transaction, catalog));
                         var ids = edit.transaction.writes.Select(p => p.id).Concat(edit.transaction.deletes);
-                        Simulation.SimulationTool.BeforeSharedEdit(edit.author == connected.Participant.id);
+                        Simulation.SimulationTool.BeforeSharedEdit(edit.author == connected.Participant.id, edit.transaction);
                         if (edit.author != connected.Participant.id && reserved.Intersect(ids).Any()) CancelSharedPreview();
                         BeforePredictionApply(edit);
                         CollaborationScene.Apply(edit, next); committed = next;

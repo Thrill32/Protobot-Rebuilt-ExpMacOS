@@ -409,8 +409,8 @@ namespace Protobot.Simulation {
 
         // Mechanism discovery depends on the complete shared scene. Restore before applying a new
         // revision so an old preview can never restore over another participant's accepted transforms.
-        public static void BeforeSharedEdit(bool ownEdit) {
-            CancelRouting();
+        public static void BeforeSharedEdit(bool ownEdit, Transaction transaction = null) {
+            if (!ownEdit || instance?.RouteEditor?.AcceptsAlignment(transaction) != true) CancelRouting();
             if (instance == null || instance.simulation == null) return;
             bool confirmed = ownEdit && instance.committing;
             instance.RestorePreview();

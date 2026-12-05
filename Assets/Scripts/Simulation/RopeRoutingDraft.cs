@@ -47,6 +47,102 @@ namespace Protobot.Simulation {
             pulleys = pulleys.Select(pulley => pulley.ConnectionId).ToArray(), wraps = wraps.ToArray()
         };
 
+        internal readonly struct Alignment {
+            internal readonly SavedObject body;
+            internal readonly RopeGroove pulley;
+            internal readonly Vector3 center;
+            internal readonly float offset;
+            private readonly float parallel;
+
+            internal Alignment(SavedObject body, RopeGroove pulley, Vector3 center, Vector3 origin, Vector3 normal) {
+                this.body = body;
+                this.pulley = pulley;
+                this.center = center;
+                offset = Vector3.Dot(center - origin, normal);
+                parallel = pulley != null ? Mathf.Abs(Vector3.Dot(pulley.Axis, normal)) : 1;
+            }
+
+            internal float Angle => Mathf.Acos(Mathf.Min(1, parallel)) * Mathf.Rad2Deg;
+            internal bool NeedsMove => Mathf.Abs(offset) > RopeRouteGeometry.PlaneSlop ||
+                pulley != null && parallel < RopeRouteGeometry.ParallelDot;
+        }
+
+        private static Vector3 Facing(Vector3 normal, Vector3 axis) => Vector3.Dot(normal, axis) < 0 ? -normal : normal;
+
+        internal Alignment FindAlignment(SavedObject preferred) {
+            if (!drum.TryGetComponent<RopeGroove>(out var reference)) return default;
+            if (preferred != null && ForPart(preferred) is { NeedsMove: true } picked) return picked;
+            foreach (var pulley in pulleys)
+                if (pulley != preferred && ForPulley(pulley) is { NeedsMove: true } alignment) return alignment;
+            return EndBody != preferred && ForPart(EndBody) is { NeedsMove: true } end ? end : default;
+
+            Alignment ForPart(SavedObject body) {
+                if (body == null || !body.gameObject.activeInHierarchy || body.gameObject.IsDeleted()) return default;
+                if (body == EndBody) return new Alignment(body, null, End.WorldPoint(body), reference.Center, reference.Axis);
+                return pulleys.Contains(body) ? ForPulley(body) : default;
+            }
+
+            Alignment ForPulley(SavedObject body) => body != null && body.gameObject.activeInHierarchy && !body.gameObject.IsDeleted() &&
+                body.TryGetComponent<RopeGroove>(out var pulley) ? new Alignment(body, pulley, pulley.Center, reference.Center, reference.Axis) : default;
+        }
+
+        internal bool TryAlignedPose(Alignment alignment, out Pose pose, out string reason) {
+            pose = default;
+            var body = alignment.body;
+            var part = body.gameObject;
+            var detectors = HoleDetector.GetAffectedDetectors(part);
+            HoleDetector.RefreshPart(part, detectors);
+            if (part.TryGetGroup(out List<GameObject> _) || MechanismJoints.References(body)) {
+                reason = "This part belongs to an assembly or joint. Reposition its mounting parts in the build.";
+                return false;
+            }
+            if (UnityEngine.Object.FindObjectsByType<RopeRoute>(FindObjectsSortMode.None)
+                .Any(route => route != original && route.MemberIds.Contains(body.ConnectionId))) {
+                reason = "This part already supports another rope. Reposition it in the build to check both routes.";
+                return false;
+            }
+
+            var normal = drum.GetComponent<RopeGroove>().Axis;
+            var translation = -alignment.offset * normal;
+            var rotation = Quaternion.identity;
+            var supports = detectors.Select(detector => detector != null ? detector.Owner as Shaft : null)
+                .Where(shaft => shaft != null).Distinct().Select(shaft => (shaft, bores: shaft.GetSimulationBores().ToArray()))
+                .Where(support => support.bores.Any(bore => bore.holeData.part == part)).ToArray();
+            if (supports.Length > 0) {
+                reason = "This part is mounted. Align its supporting axle with the drum plane in the build.";
+                if (alignment.pulley == null || supports.Length != 1 ||
+                    Mathf.Abs(Vector3.Dot(alignment.pulley.Axis, normal)) < RopeRouteGeometry.ParallelDot) return false;
+                var (shaft, bores) = supports[0];
+                var axis = shaft.transform.forward;
+                var sleeve = bores.First(bore => bore.holeData.part == part);
+                float start = Vector3.Dot(sleeve.transform.position - shaft.transform.position, axis);
+                float travel = -alignment.offset / Vector3.Dot(axis, normal);
+                if (Mathf.Abs(start + travel) + sleeve.WorldHalfDepth > shaft.WorldHalfLength + Shaft.SeatTolerance) {
+                    reason = "The pulley would slide past the end of its axle. Reposition the axle in the build.";
+                    return false;
+                }
+                float side = Mathf.Sign(travel);
+                foreach (var bore in bores.Where(bore => bore.holeData.part != part)) {
+                    float distance = side * Vector3.Dot(bore.transform.position - sleeve.transform.position, axis);
+                    if (distance < -Shaft.SeatTolerance) continue;
+                    float gap = Mathf.Max(0, distance - bore.WorldHalfDepth - sleeve.WorldHalfDepth);
+                    if (Mathf.Abs(travel) <= gap + Shaft.SeatTolerance) continue;
+                    reason = "A part on the axle blocks the pulley from sliding into the rope plane.";
+                    return false;
+                }
+                translation = travel * axis;
+            }
+            else if (alignment.pulley != null) {
+                var axis = alignment.pulley.Axis;
+                rotation = Quaternion.FromToRotation(axis, Facing(normal, axis));
+            }
+
+            pose = new Pose(alignment.center + translation + rotation * (body.transform.position - alignment.center),
+                rotation * body.transform.rotation);
+            reason = null;
+            return true;
+        }
+
         internal void Invalidate() => matrices = null;
 
         internal void Move(int index, int target) {

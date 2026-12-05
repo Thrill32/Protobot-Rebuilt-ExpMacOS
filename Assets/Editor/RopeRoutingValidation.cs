@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
+using DG.Tweening;
 using Protobot;
 using Protobot.Builds;
 using Protobot.InputEvents;
@@ -55,7 +56,7 @@ namespace ProtobotEditorTools {
             SessionState.SetBool(SmokeKey, false);
             try {
                 await Check();
-                Debug.Log("Rope routing smoke passed: camera input with picks armed, marker projection, panel focus/scrolling, rebound camera release, picks after moving, Apply/Cancel, signed wraps, budgets, undo/redo, copies and .pbb save/reopen.");
+                Debug.Log("Rope routing smoke passed: camera input with picks armed, marker projection, panel focus/scrolling, rebound camera release, part alignment, Apply/Cancel, signed wraps, budgets, undo/redo, copies and .pbb save/reopen.");
                 EditorApplication.Exit(0);
             }
             catch (Exception error) { Debug.LogException(error); EditorApplication.Exit(1); }
@@ -77,7 +78,7 @@ namespace ProtobotEditorTools {
             var second = PartsManager.GeneratePart("PULY", origin + new Vector3(7, 1.5f, -.025f), flipped);
             var plate = Part("PLTE-1-1", 10, 4);
             var hole = plate.GetComponentsInChildren<HoleCollider>().First();
-            plate.transform.position += origin + new Vector3(10, 4, 0) - hole.transform.position;
+            plate.transform.position += origin + new Vector3(10, 4, .21f) - hole.transform.position;
 
             selection.SetCurrent(new MultiSelection(null, new() { drum, first }) { individual = true }, true, true);
             var input = (Protobot.InputEvents.InputEvent)typeof(SimulationTool).GetField("chainInput", PrivateInstance).GetValue(tool);
@@ -123,6 +124,10 @@ namespace ProtobotEditorTools {
                 await Pick(endPoint);
             }
             finally { orbit.defaultAction.RemoveBindingOverride(0); }
+            Require(!editor.IsValid && Button("Align Part").gameObject.activeInHierarchy, "An off-plane end pick did not offer alignment.");
+            Near(hole.transform.position.z, origin.z + .21f, "Proposing alignment leaves the end at its original position");
+            await RouteClick(Button("Align Part"));
+            Near(hole.transform.position.z, origin.z, "Confirmed end attachment alignment");
             Require(editor.IsValid, "Single-pulley route is invalid: " + Status());
             CheckPreview();
             const float drumRadius = .4210216f, pulleyRadius = .3625f;
@@ -138,6 +143,9 @@ namespace ProtobotEditorTools {
             CheckPreview();
             plate.transform.position = platePosition;
             ClickRow("Rope point 2", "Wrap");
+            second.transform.SetPositionAndRotation(second.transform.position + Vector3.forward * .18f, Quaternion.Euler(12, 180, 0));
+            var unaligned = new Pose(second.transform.position, second.transform.rotation);
+            var originalCenter = second.GetComponent<RopeGroove>().Center;
             var pulleyPoint = second.transform.position + Vector3.down * .3f;
             AimPick(pulleyPoint);
             await RouteClick(Button("Add Pulley"));
@@ -159,6 +167,26 @@ namespace ProtobotEditorTools {
                 await Pick(pulleyPoint);
             }
             finally { noclip.defaultAction.RemoveBindingOverride(0); }
+            Require(!editor.IsValid && Button("Align Part").gameObject.activeInHierarchy, "A tilted added pulley did not offer alignment.");
+            var savedPulley = SceneBuild.ToBuildData().parts.Single(part => part.connectionId == Id(second));
+            Near(Vector3.Distance(savedPulley.GetPos(), unaligned.position), 0, "The proposed alignment stays out of saves");
+            await RouteClick(Button("Keep Pose"));
+            Require(!editor.IsValid && Button("Review Alignment").gameObject.activeInHierarchy, "Keeping the pose did not dismiss the prompt.");
+            Near(Vector3.Distance(second.transform.position, unaligned.position), 0, "Keeping the pose leaves the pulley in place");
+            await RouteClick(Button("Review Alignment"));
+            var fixedJoint = MechanismJointData.At(MechanismJointKind.Fixed, null, second.GetComponent<SavedObject>(), unaligned);
+            Require(MechanismJoints.Add(fixedJoint), "Could not anchor the pulley fixture.");
+            Click("Align Part");
+            Require(Status().Contains("assembly or joint") && !editor.IsValid, "A fixed pulley was allowed to move.");
+            Near(Vector3.Distance(second.transform.position, unaligned.position), 0, "Refusing alignment leaves the fixed pulley in place");
+            Require(MechanismJoints.Remove(fixedJoint.id), "Could not release the pulley fixture.");
+            await RouteClick(Button("Align Part"));
+            var aligned = new Pose(second.transform.position, second.transform.rotation);
+            var groove = second.GetComponent<RopeGroove>();
+            Near(groove.Center.z, origin.z, "The groove moves onto the drum plane");
+            Near(Vector3.Distance(Vector3.ProjectOnPlane(groove.Center - originalCenter, Vector3.forward), Vector3.zero), 0,
+                "Aligning the tilted pulley preserves its in-plane groove position");
+            Near(Vector3.Dot(groove.Axis, Vector3.back), 1, "Aligning preserves the pulley facing");
             Require(editor.IsValid && CanvasObject().GetComponentsInChildren<RectTransform>().Count(row => row.name.StartsWith("Rope point ")) >= 4,
                 "A second pulley did not appear in numbered order: " + Status());
             Click("Reverse"); Require(!editor.IsValid, "An obstructed reversed route was accepted.");
@@ -191,6 +219,11 @@ namespace ProtobotEditorTools {
 
             StateSystem.instance.Undo();
             Require(RopeRoute.Find(Id(drum)) == null, "Undo did not remove the newly created rope.");
+            StateSystem.instance.Undo(); second.transform.DOComplete();
+            Near(Vector3.Distance(second.transform.position, unaligned.position), 0, "Undo restores the pulley position in one edit");
+            Near(Quaternion.Angle(second.transform.rotation, unaligned.rotation), 0, "Undo restores the pulley tilt");
+            StateSystem.instance.Redo(); second.transform.DOComplete();
+            Near(Vector3.Distance(second.transform.position, aligned.position), 0, "Redo restores pulley alignment");
             StateSystem.instance.Redo();
             Require(RopeRoute.Find(Id(drum))?.Data.id == original.id, "Redo lost rope identity.");
 

@@ -102,6 +102,7 @@ namespace ProtobotEditorTools {
             var redirectRotation = Quaternion.Euler(0, 1, 0);
             var axle = PartsManager.GeneratePart("SHFT-Normal-2", redirectPoint, redirectRotation);
             var pulley = Place("PULY", redirectPoint, redirectRotation);
+            if (shared) pulley.transform.position -= (redirectRotation * Vector3.forward) * .14f;
             var attachment = center + new Vector3(9, 5, loadOffset);
             var load = PartsManager.GeneratePart("PLTE-1-1", attachment, Quaternion.identity);
             var eye = load.GetComponentsInChildren<HoleCollider>().First();
@@ -140,12 +141,34 @@ namespace ProtobotEditorTools {
                 Click("Rope Routing", "Pick End");
                 var end = Body(loadId).GetComponentsInChildren<HoleCollider>().First();
                 await Pick(Body(loadId), end.transform.position, Vector3.forward);
+                var beforeAlignment = Body(pulleyId).transform.position;
+                if (shared) {
+                    var draft = tool.RouteEditor;
+                    var beforeRotation = Body(pulleyId).transform.rotation;
+                    Require(!draft.IsValid && Label("Rope Routing", "Proposed alignment").Contains("Pulley"),
+                        "The shared off-plane mounted pulley did not offer alignment.");
+                    Near(CollaborationSession.SaveSnapshot().parts.Single(part => part.connectionId == pulleyId).GetPos(), beforeAlignment,
+                        "The proposed pulley alignment entered the accepted save");
+                    await Change(() => Click("Rope Routing", "Align Part"));
+                    await Until(() => tool.RouteEditor == draft && draft.IsValid);
+                    Near(Body(pulleyId).GetComponent<RopeGroove>().Center.z, groove.Center.z, "Shared slide aligned the pulley groove");
+                    Near(Body(axleId).transform.position, redirectPoint, "Shared slide keeps the axle fixed");
+                    Near(Vector3.ProjectOnPlane(Body(pulleyId).transform.position - beforeAlignment, redirectRotation * Vector3.forward),
+                        Vector3.zero, "Shared slide only travels along the axle");
+                    Near(Quaternion.Angle(Body(pulleyId).transform.rotation, beforeRotation), 0, "Shared slide keeps pulley orientation");
+                    Require(CollaborationSession.SaveSnapshot().ropes.Length == 0, "Shared alignment committed the draft rope.");
+                }
+                var afterAlignment = Body(pulleyId).transform.position;
                 Require(tool.RouteEditor.IsValid, "Initial route failed: " + Label("Rope Routing", "Route status"));
                 Require(CollaborationSession.SaveSnapshot().ropes.Length == 0, "Draft was saved before Apply.");
                 await Change(() => Click("Rope Routing", "Apply"));
                 var initial = Rope().Data;
                 Require(initial.availableLength == 48 && initial.MemberIds.SequenceEqual(routeIds), "Applied route lost its budget or ordered members.");
                 await History(false); Require(Rope() == null, "Route creation undo left a route.");
+                if (shared) {
+                    await History(false); Near(Body(pulleyId).transform.position, beforeAlignment, "Shared undo reverses alignment");
+                    await History(true); Near(Body(pulleyId).transform.position, afterAlignment, "Shared redo restores alignment");
+                }
                 await History(true); Require(Rope()?.Data.id == initial.id, "Route creation redo lost identity.");
 
                 SelectRoute();
