@@ -24,6 +24,7 @@ namespace Protobot.Simulation {
 
         private void ConfigureInputs(IEnumerable<Port> ports) {
             if (linkage != null) foreach (var joint in linkage.OtherJoints) {
+                if (routedWinches.Any(rope => rope.guideId == joint.id)) continue;
                 inputControls.Add(new InputControl {
                     Id = joint.id, Label = joint.label, Linear = joint.kind == Builds.MechanismJointKind.Slider
                 });

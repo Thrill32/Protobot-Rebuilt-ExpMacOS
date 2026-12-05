@@ -366,7 +366,7 @@ namespace Protobot.Simulation {
                 ConflictStatus = $"{PartLabel(edge.from.body)} and {PartLabel(edge.to.body)} cannot maintain engagement as their supports move.";
                 return false;
             }
-            return true;
+            return SolveRoutedWinches(seconds, coordinates);
         }
 
         private bool AxialLimits(Node node, out Vector3 axis, out float min, out float max, bool verifyEngagement = false) {

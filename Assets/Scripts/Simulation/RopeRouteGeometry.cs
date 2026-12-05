@@ -11,8 +11,24 @@ namespace Protobot.Simulation {
         private const float ClearanceSlop = .0002f;
         private const float ArcStep = 4f;
 
+        internal readonly struct Groove {
+            internal readonly Vector3 center, axis;
+            internal readonly float radius;
+
+            internal Groove(Vector3 center, Vector3 axis, float radius) {
+                this.center = center;
+                this.axis = axis;
+                this.radius = radius;
+            }
+
+            internal Groove Moved(Pose displacement) => new(displacement.position + displacement.rotation * center,
+                displacement.rotation * axis, radius);
+        }
+
         internal sealed class Contour {
-            public Vector3[] points;
+            public Vector3[] points, entries;
+            public float[] lengthAtEntry;
+            public float FreeLength => length - drumWrapLength;
             public Vector3 normal, exit, drumCenter;
             public float length, drumWrapLength, drumRadius;
             public int drumExitIndex, drumSign;
@@ -46,9 +62,29 @@ namespace Protobot.Simulation {
             reason = "Choose both attachments and at least one pulley.";
             if (grooves.Count < 2 || grooves.Count != wraps.Count) return false;
 
+            var geometry = new Groove[grooves.Count];
+            for (int i = 0; i < grooves.Count; i++) {
+                var groove = grooves[i];
+                if (groove == null) return false;
+                var scale = groove.transform.lossyScale;
+                if (!Finite(scale) || scale.x <= 0 || Mathf.Abs(scale.x - scale.y) > .001f || Mathf.Abs(scale.x - scale.z) > .001f) {
+                    reason = "Use uniform positive scales for the drum and pulleys.";
+                    return false;
+                }
+                geometry[i] = new Groove(groove.Center, groove.Axis, Radius(groove));
+            }
+            return TryBuild(geometry, start, finish, wraps, out contour, out reason);
+        }
+
+        internal static bool TryBuild(IReadOnlyList<Groove> grooves, Vector3 start, Vector3 finish,
+            IReadOnlyList<int> wraps, out Contour contour, out string reason) {
+            contour = null;
+            reason = "Choose both attachments and at least one pulley.";
+            if (grooves.Count < 2 || grooves.Count != wraps.Count) return false;
+
             int count = grooves.Count;
-            var origin = grooves[0].Center;
-            var normal = grooves[0].Axis;
+            var origin = grooves[0].center;
+            var normal = grooves[0].axis;
             var centers = new Vector3[count + 1];
             var radii = new float[count];
             reason = "Align the drum, pulley grooves, and end attachment in one plane.";
@@ -58,17 +94,12 @@ namespace Protobot.Simulation {
             centers[count] = Vector3.ProjectOnPlane(finish - origin, normal);
             for (int i = 0; i < count; i++) {
                 var groove = grooves[i];
-                if (groove == null || !Finite(groove.Center) || !Finite(groove.Axis) ||
-                    Mathf.Abs(Vector3.Dot(groove.Axis, normal)) < .995f ||
-                    Mathf.Abs(Vector3.Dot(groove.Center - origin, normal)) > PlaneSlop) return false;
-                var scale = groove.transform.lossyScale;
-                if (!Finite(scale) || scale.x <= 0 || Mathf.Abs(scale.x - scale.y) > .001f || Mathf.Abs(scale.x - scale.z) > .001f) {
-                    reason = "Use uniform positive scales for the drum and pulleys.";
-                    return false;
-                }
-                radii[i] = Radius(groove);
+                if (!Finite(groove.center) || !Finite(groove.axis) ||
+                    Mathf.Abs(Vector3.Dot(groove.axis, normal)) < .995f ||
+                    Mathf.Abs(Vector3.Dot(groove.center - origin, normal)) > PlaneSlop) return false;
+                radii[i] = groove.radius;
                 if (!Finite(radii[i]) || radii[i] <= 0) return false;
-                centers[i] = Vector3.ProjectOnPlane(groove.Center - origin, normal);
+                centers[i] = Vector3.ProjectOnPlane(groove.center - origin, normal);
             }
             reason = "Keep the drum, pulleys, and end attachment clear of each other.";
             for (int i = 0; i < count; i++) {
@@ -134,9 +165,13 @@ namespace Protobot.Simulation {
             }
 
             var points = new List<Vector3>();
+            var lengthAtEntry = new float[count];
+            var entries = new Vector3[count];
             float length = 0;
             int drumExitIndex = 0;
             for (int i = 0; i < count; i++) {
+                entries[i] = origin + incoming[i];
+                lengthAtEntry[i] = length;
                 var radial = incoming[i] - centers[i];
                 int samples = Mathf.CeilToInt(Mathf.Abs(sweeps[i]) / ArcStep);
                 for (int step = 0; step < samples; step++)
@@ -151,7 +186,7 @@ namespace Protobot.Simulation {
             if (!Finite(length)) return false;
             for (int i = 1; i < points.Count; i++)
                 if (!Finite(points[i]) || (points[i] - points[i - 1]).sqrMagnitude < 1e-12f) return false;
-            contour = new Contour { points = points.ToArray(), normal = normal, length = length,
+            contour = new Contour { points = points.ToArray(), entries = entries, lengthAtEntry = lengthAtEntry, normal = normal, length = length,
                 exit = origin + outgoing[^1], drumWrapLength = Mathf.Abs(sweeps[0]) * Mathf.Deg2Rad * radii[0],
                 drumCenter = origin, drumRadius = radii[0], drumExitIndex = drumExitIndex, drumSign = wraps[0] == 0 ? 1 : -1 };
             reason = null;

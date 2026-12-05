@@ -61,16 +61,16 @@ namespace Protobot.Simulation {
         public bool HasFiniteLoop { get; private set; } = true;
         public bool HasConflict => ConflictStatus != null;
         public string ConflictStatus { get; private set; }
-        public bool IsValid => tracks.All(t => Live(t.body)) &&
+        public bool IsValid => tracks.All(t => Live(t.body)) && RoutedWinchesValid &&
             (winch == null || winch.route != null && winch.route.isActiveAndEnabled && (!HasWinchPawl || Live(winch.pawl)));
         public bool HasMotion => WinchStatus == null && tracks.Any(t => t.rotates);
-        public bool HasWinch => winch != null;
+        public bool HasWinch => winch != null || routedWinches.Count != 0;
         public bool HasWinchPawl => winch?.HasPawl == true;
         public bool PawlEngaged => winch?.PawlEngaged == true;
         public double TimelineStart => winch?.MinTime ?? (linkage == null ? 0 : Math.Max(-4, linkage.MinimumInput / LinkageUnits));
         public double TimelineEnd => winch?.MaxTime ?? (linkage == null ? LoopDuration : Math.Min(4, linkage.MaximumInput / LinkageUnits));
-        public double RopeTravel => Time * (winch?.PayoutSpeed ?? 0);
-        public Vector3 WinchTravelAxis => winch?.axis ?? Vector3.zero;
+        public double RopeTravel => winch == null ? RoutedTravel : Time * winch.PayoutSpeed;
+        public Vector3 WinchTravelAxis => winch?.axis ?? routedWinches.FirstOrDefault()?.guide ?? Vector3.zero;
         public string WinchStatus { get; private set; }
         public GameObject Driver { get; private set; }
         public bool DriverRotates { get; private set; }
@@ -281,12 +281,17 @@ namespace Protobot.Simulation {
                 .Select(route => (route, data: route.Data))
                 .Select(entry => (entry.route, entry.data, drum: ports.FirstOrDefault(port => CanDrive(port) && port.node.ratio != 0 &&
                     port.body.GetComponent<SavedObject>().ConnectionId == entry.data.start.part))).Where(entry => entry.drum != null).ToArray();
-            if (drivenRopes.Length == 1) {
-                var (route, data, drum) = drivenRopes[0];
-                result.AddWinch(route, data, drum, NodeOf, ports, shafts);
+            foreach (var (route, data, drum) in drivenRopes) {
+                if (result.TryAddGeneralRope(route, data, drum, NodeOf, authored, savedBodies, drivenRopes.Length > 1)) {
+                    if (result.WinchStatus != null) break;
+                }
+                else if (drivenRopes.Length == 1) result.AddWinch(route, data, drum, NodeOf, ports, shafts);
+                else {
+                    result.WinchStatus = "A routed winch needs a live load and pulleys.";
+                    break;
+                }
             }
-            else if (drivenRopes.Length > 1) result.WinchStatus = "Winch preview needs one driven rope route.";
-            result.HasFiniteLoop = !result.HasAuthoredJoints && !result.tracks.Any(t => t.linear);
+            result.HasFiniteLoop = !result.HasWinch && !result.HasAuthoredJoints && !result.tracks.Any(t => t.linear);
             if (result.HasFiniteLoop) {
                 result.HasFiniteLoop = false;
                 for (int turns = 1; turns <= 10000; turns++) {
@@ -355,7 +360,8 @@ namespace Protobot.Simulation {
         }
 
         public bool Advance(double seconds) {
-            bool reverse = winch?.PayoutSpeed > 0;
+            bool reverse = winch?.PayoutSpeed > 0 || routedWinches.Count > 0 && routedWinches[0].solver.PayoutFromDrum(
+                routedWinches[0].drum.node.ratio * Vector3.Dot(routedWinches[0].drum.axis, routedWinches[0].drum.node.axis)) > 0;
             double previous = Time;
             Evaluate(Time + (reverse ? -seconds : seconds));
             return !HasConflict && Time != previous && (winch == null || (reverse ? Time > winch.MinTime : Time < winch.MaxTime));
@@ -387,6 +393,7 @@ namespace Protobot.Simulation {
             if (!EvaluateSweep(seconds)) return;
             Time = seconds;
             linkage?.Accept();
+            foreach (var rope in routedWinches) rope.solver.Accept();
             AcceptContacts();
             RefreshInputControls();
             if (atStop) ContactStatus = "Joint against its travel stop";
@@ -410,6 +417,7 @@ namespace Protobot.Simulation {
                 if (route != null) route.SetTravel(0);
             Time = 0;
             linkage?.Reset();
+            foreach (var rope in routedWinches) rope.solver.Reset();
             ResetContacts();
             ResetInputControls();
         }
