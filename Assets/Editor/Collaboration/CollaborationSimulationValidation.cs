@@ -30,6 +30,10 @@ namespace ProtobotEditorTools {
             SessionState.SetBool(Key, true);
             EditorApplication.EnterPlaymode();
         }
+        public static void MovingSupportsSmoke() {
+            SessionState.SetBool(Key + ".MovingSupports", true);
+            Smoke();
+        }
         [InitializeOnLoadMethod]
         private static void Resume() { if (SessionState.GetBool(Key, false)) { frames = 0; EditorApplication.update += Tick; } }
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -45,12 +49,103 @@ namespace ProtobotEditorTools {
             EditorApplication.update -= Tick;
             SessionState.SetBool(Key, false);
             try {
-                await Check();
-                Debug.Log("Collaboration simulation validation passed: shared chain add/remove/history, atomic Alt/paste/import chain copies, rigid-set Move, private mouse/timeline/playback, no preview ghosts or reservations, accepted file saves, mouse and Set pose commits, compound personal undo/redo, remote edit invalidation, stale graph rejection, contention and disconnect recovery.");
+                bool movingSupports = SessionState.GetBool(Key + ".MovingSupports", false);
+                SessionState.SetBool(Key + ".MovingSupports", false);
+                if (movingSupports) await CheckMovingSupports();
+                else {
+                    await Check();
+                    Debug.Log("Collaboration simulation validation passed: shared chain add/remove/history, atomic Alt/paste/import chain copies, rigid-set Move, private mouse/timeline/playback, no preview ghosts or reservations, accepted file saves, mouse and Set pose commits, compound personal undo/redo, remote edit invalidation, stale graph rejection, contention and disconnect recovery.");
+                }
                 EditorApplication.Exit(0);
             }
             catch (Exception error) { Debug.LogException(error); EditorApplication.Exit(1); }
         }
+        private static async Task CheckMovingSupports() {
+            GameObject.Find("Splash Screen")?.SetActive(false);
+            var driver = MovingSupportValidation.OpenDrivechain();
+            string driverId = driver.GetComponent<SavedObject>().ConnectionId;
+            var session = Object.FindFirstObjectByType<CollaborationSession>();
+            var catalog = CollaborationScene.Catalog;
+            Set(session, "port", "0");
+            await (Task)Invoke(session, "HostAsync");
+            var client = Get<CollaborationClient>(session, "client");
+            Require(client?.IsConnected == true, "Could not host the moving supports fixture with the selected catalog.");
+            string endpoint = Get<string>(session, "endpoint");
+            using var peer = new CollaborationClient(endpoint, "team", catalog, CollaborationTransport.LongPolling);
+            await peer.JoinAsync("Moving supports observer");
+            var baseline = WireJson.Clone(peer.Snapshot);
+            Require(baseline.catalogHash == catalog.hash && client.Snapshot.catalogHash == catalog.hash, "Room and clients have different catalogs.");
+
+            var bundled = WireJson.Decode<CatalogManifest>(Resources.Load<TextAsset>("Collaboration/catalog").bytes);
+            if (bundled.hash != catalog.hash) {
+                using var mismatched = new CollaborationClient(endpoint, "team", bundled, CollaborationTransport.LongPolling);
+                try {
+                    await mismatched.JoinAsync("Different catalog");
+                    throw new InvalidOperationException("The helper accepted the new fingerprint for the original room.");
+                }
+                catch (CollaborationException error) when (error.Code == "catalog-or-room-mismatch") { }
+            }
+
+            int ghosts = 0;
+            peer.Presence += batch => {
+                if (batch.previews.Any(frame => frame.author == client.Participant.id)) Interlocked.Increment(ref ghosts);
+            };
+            var tool = Object.FindFirstObjectByType<SimulationTool>();
+            var parts = PartsManager.FindLoadedObjects().ToDictionary(body => body.GetComponent<SavedObject>().ConnectionId);
+            var carried = baseline.parts.Where(part => part.catalogId.StartsWith("SHFT-Normal-", StringComparison.Ordinal) &&
+                part.position[0] > 4.9 && Math.Abs(part.position[1] - 11.767) < .01).ToArray();
+            Require(carried.Length == 3, "The helper did not materialize the three supported shafts.");
+            var manager = Object.FindFirstObjectByType<BuildsManager>();
+            string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".pbb");
+            var owned = Get<CollaborationHost>(session, "host");
+            try {
+                tool.Activate();
+                Require(tool.Begin(parts[driverId]), "Could not start the shared moving supports preview.");
+                foreach (double seconds in new[] { .5, -.75, 1.25 }) {
+                    tool.Seek(seconds);
+                    Require(!tool.Current.HasConflict && carried.All(part =>
+                        Vector3.Distance(parts[part.id].transform.position, Position(part)) > .1f),
+                        tool.Current.ConflictStatus ?? "A supported shaft stayed at its accepted position.");
+                }
+                manager.buildPath = path;
+                Require(await (Task<bool>)Invoke(manager, "SaveAsync", false), "Could not save during the private preview.");
+                var saved = BuildsManager.ParsePath(path).parts.ToDictionary(part => part.connectionId);
+                Require(carried.All(part => Vector3.Distance(saved[part.id].GetPos(), Position(part)) < .001f),
+                    "A private support pose leaked into the save.");
+                await Task.Delay(250);
+                Require(DocumentModel.Hash(peer.Snapshot) == DocumentModel.Hash(baseline) && ghosts == 0 && !CollaborationSession.HasReservation,
+                    "Support scrubbing leaked to the peer.");
+                var expected = carried.Select(part => CollaborationScene.CaptureLive(parts[part.id])).ToArray();
+                var button = Object.FindObjectsByType<UnityEngine.UI.Button>(FindObjectsInactive.Include, FindObjectsSortMode.None).Single(control => control.name == "Set Pose");
+                Require(button.interactable, "Set Pose is unavailable for the shared moving supports.");
+                button.onClick.Invoke();
+                await Accepted(baseline.revision + 1, expected);
+                Protobot.StateSystems.StateSystem.instance.Undo();
+                await Accepted(baseline.revision + 2, carried);
+                Protobot.StateSystems.StateSystem.instance.Redo();
+                await Accepted(baseline.revision + 3, expected);
+
+                async Task Accepted(long revision, Part[] poses) {
+                    await Until(() => client.Snapshot.revision == revision && !CollaborationSession.HasPending && tool.Current == null);
+                    await peer.WaitForRevisionAsync(revision);
+                    Require(DocumentModel.Hash(client.Snapshot) == DocumentModel.Hash(peer.Snapshot), "Accepted support poses diverged between clients.");
+                    var remote = peer.Snapshot.parts.ToDictionary(part => part.id);
+                    foreach (var pose in poses)
+                        Require(Vector3.Distance(Position(pose), Position(remote[pose.id])) < .001f &&
+                            Quaternion.Angle(Rotation(pose), Rotation(remote[pose.id])) < .08f,
+                            "The peer received the wrong supported shaft pose.");
+                }
+                Debug.Log($"Moving-support collaboration passed with room catalog {catalog.hash}; bundled catalog {bundled.hash}. Two clients joined. Private scrub/save, Set Pose, Undo and Redo passed.");
+            }
+            finally {
+                await peer.LeaveAsync();
+                Invoke(session, "Detach");
+                await Get<Task>(session, "hostShutdown");
+                await owned.StopAsync();
+                File.Delete(path);
+            }
+        }
+
         private static async Task Check() {
             SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
             GameObject.Find("Splash Screen")?.SetActive(false);

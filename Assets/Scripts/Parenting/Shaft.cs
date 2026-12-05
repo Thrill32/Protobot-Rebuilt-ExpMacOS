@@ -9,7 +9,7 @@ namespace Protobot {
         private const float MaxMotorStackEndplay = 1f / 16f;
 
         public float ShaftLength => transform.localScale.z;
-        private float HalfLength => transform.TransformVector(Vector3.forward).magnitude * .5f;
+        internal float WorldHalfLength => transform.TransformVector(Vector3.forward).magnitude * .5f;
         internal bool IsHighStrength => GetComponent<SavedObject>()?.id?.StartsWith("SHFT-High Strength-", System.StringComparison.Ordinal) == true;
         public override bool CanFormConnection {
             get {
@@ -56,16 +56,7 @@ namespace Protobot {
         }
 
         private bool EngagesBore(HoleCollider hole) => IsCoaxial(hole) &&
-            Mathf.Min(2 * hole.WorldHalfDepth, HalfLength + hole.WorldHalfDepth - Mathf.Abs(Position(hole))) > SeatTolerance;
-
-        internal IEnumerable<SimulationPart> GetHighStrengthHubs() {
-            if (!LiveDetector) yield break;
-            foreach (var hole in holeDetector.GetOrderedHoles()) {
-                if (hole.holeType == HoleCollider.HoleType.Normal && hole.holeData.IsHighStrength() && EngagesBore(hole) &&
-                    hole.holeData.part.TryGetComponent<SimulationPart>(out var hub) && !hub.IsLinear &&
-                    IsCoaxial(hub.Center, hub.Axis, hole.transform)) yield return hub;
-            }
-        }
+            Mathf.Min(2 * hole.WorldHalfDepth, WorldHalfLength + hole.WorldHalfDepth - Mathf.Abs(Position(hole))) > SeatTolerance;
 
         internal IEnumerable<GameObject> GetKeyedFollowers(IEnumerable<HoleCollider> clamps) {
             if (!LiveDetector || !IsHighStrength) yield break;
@@ -91,7 +82,7 @@ namespace Protobot {
             var left = clamps[0];
             var right = clamps[^1];
             bool highStrength = IsHighStrength;
-            float shaftHalfLength = HalfLength;
+            float shaftHalfLength = WorldHalfLength;
 
             if (left.holeData.part != right.holeData.part && FitsClamp(left, highStrength) && FitsClamp(right, highStrength)) {
                 var leftWall = SeatedWall(left, -1);
@@ -198,6 +189,18 @@ namespace Protobot {
         private bool FitsClamp(HoleCollider hole, bool highStrength) =>
             IsCoaxial(hole) && hole.holeData.IsHighStrength() == highStrength;
 
+        internal IEnumerable<HoleCollider> GetSimulationBores() {
+            if (!LiveDetector) return Enumerable.Empty<HoleCollider>();
+            return holeDetector.GetOrderedHoles().Where(hole =>
+                hole.holeType != HoleCollider.HoleType.Threaded &&
+                FitsBore(hole.holeData, IsHighStrength) && AcceptsHole(hole) &&
+                Mathf.Abs(Vector3.Dot(transform.forward, hole.transform.forward)) > .9999f &&
+                Vector3.ProjectOnPlane(hole.transform.position - transform.position, transform.forward).sqrMagnitude < .004f * .004f &&
+                Mathf.Abs(Position(hole)) < WorldHalfLength + hole.WorldHalfDepth - SeatTolerance);
+        }
+
+        internal bool IsSeatedIn(Motor motor) => TryGetSeatedMotor(motor.ShaftHole, IsHighStrength, out _, out _);
+
         internal bool TryGetSeatedMotor(out Motor motor) {
             motor = null;
             if (!LiveDetector) return false;
@@ -219,7 +222,7 @@ namespace Protobot {
             if (socket.holeType != HoleCollider.HoleType.Normal || !socket.holeData.part.TryGetComponent(out motor) ||
                 !motor.isActiveAndEnabled || motor.ShaftHole != socket || !FitsBore(socket.holeData, highStrength) || !IsCoaxial(socket)) return false;
             side = Mathf.Sign(Vector3.Dot(transform.forward, socket.transform.forward));
-            var shaftTip = transform.position - transform.forward * (side * HalfLength);
+            var shaftTip = transform.position - transform.forward * (side * WorldHalfLength);
             return (motor.ShaftSeat(highStrength) - shaftTip).sqrMagnitude <= SeatTolerance * SeatTolerance;
         }
 

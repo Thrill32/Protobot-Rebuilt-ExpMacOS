@@ -4,7 +4,7 @@ using Protobot.Builds;
 using UnityEngine;
 
 namespace Protobot.Simulation {
-    /// <summary>The free rope runs between fixed grooves and translates the load along the exit tangent.</summary>
+    /// <summary>The free rope runs between grooves in one frame and translates the load along the exit tangent.</summary>
     internal sealed class WinchMotion {
         public const string RatchetId = "WRAT";
         public const string PawlId = "WPAW";

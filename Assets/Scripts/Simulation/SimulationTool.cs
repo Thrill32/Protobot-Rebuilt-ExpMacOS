@@ -55,7 +55,7 @@ namespace Protobot.Simulation {
         public bool AnimationVisible => animation;
         public bool IsTypingRotation => numericInput.IsOpen;
         public bool IsCommitting => committing;
-        public bool CanSetPose => simulation != null && !IsTypingRotation && !committing && CollaborationSession.CanEdit;
+        public bool CanSetPose => simulation != null && !simulation.HasConflict && !IsTypingRotation && !committing && CollaborationSession.CanEdit;
         public float Speed => speed;
 
         private void Awake() {
@@ -186,7 +186,7 @@ namespace Protobot.Simulation {
             RestorePreview();
             var candidate = MechanismSimulation.Create(driver);
             if (candidate == null) return false;
-            if (candidate.HasConflict) { status = "This gear loop has conflicting ratios"; return false; }
+            if (candidate.HasConflict) { status = candidate.ConflictStatus; panel?.Refresh(); return false; }
             if (!candidate.HasMotion) {
                 status = candidate.WinchStatus ?? "Attach a shaft to this motor to preview its output";
                 panel?.Refresh();
@@ -234,7 +234,7 @@ namespace Protobot.Simulation {
         }
 
         public void Commit() {
-            if (simulation == null || IsTypingRotation || committing) return;
+            if (simulation == null || simulation.HasConflict || IsTypingRotation || committing) return;
             if (CollaborationSession.IsShared && !CanSetPose) { status = "Cannot set pose while shared editing is unavailable"; panel?.Refresh(); return; }
             playing = false;
             var changed = simulation.tracks.Where(t => t.rotates && t.body != null &&
@@ -420,7 +420,7 @@ namespace Protobot.Simulation {
                 $"Enter: set pose · Esc: revert\n{reference}\n{next}    Invalid input: mouse control");
         }
 
-        internal string Status => status;
+        internal string Status => simulation?.ConflictStatus ?? status;
         private string RotationHint => simulation?.DriverRotates == true ? " · /: rotation" : "";
         internal string ControlsText => animation
             ? $"Timeline: scrub · Set pose: keep changes{RotationHint} · Esc: revert · {activateInput.GetCurrentKeybind()}: manual"

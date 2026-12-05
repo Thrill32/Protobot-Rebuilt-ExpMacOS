@@ -13,7 +13,27 @@ using UnityEngine;
 namespace ProtobotEditorTools {
     public static class CollaborationSetup {
         [MenuItem("Tools/Protobot/Collaboration/Export Catalog")]
-        public static void ExportCatalog() {
+        public static void ExportCatalog() => WriteCatalog(GenerateCatalog());
+
+        internal static void ExportBuildCatalog() {
+            var generated = GenerateCatalog();
+            string compatibilityPath = BuildPath("--collab-build-catalog", null);
+            if (compatibilityPath == null) {
+                WriteCatalog(generated);
+                return;
+            }
+            var file = new FileInfo(compatibilityPath);
+            if (!file.Exists || file.Length > WireJson.MaxMessageBytes)
+                throw new BuildFailedException("The compatibility catalog is missing or too large.");
+            var compatible = WireJson.Decode<CatalogManifest>(File.ReadAllBytes(compatibilityPath));
+            if (compatible == null || compatible.protocol != generated.protocol || compatible.hash?.Length != 64 ||
+                !compatible.hash.All(Uri.IsHexDigit) ||
+                !WireJson.Encode(compatible.entries).SequenceEqual(WireJson.Encode(generated.entries)))
+                throw new BuildFailedException("The compatibility catalog must contain the same part rules as this build.");
+            WriteCatalog(compatible);
+        }
+
+        private static CatalogManifest GenerateCatalog() {
             PartsManager.LoadPartTypes();
             var entries = new List<CatalogEntry>();
             foreach (var type in PartsManager.partTypes.OrderBy(t => t.id, StringComparer.Ordinal)) {
@@ -59,7 +79,10 @@ namespace ProtobotEditorTools {
                     ? System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(path).Replace("\r\n", "\n")) : File.ReadAllBytes(path);
                 bytes.Write(data, 0, data.Length); bytes.WriteByte(0);
             }
-            var manifest = new CatalogManifest { hash = DocumentModel.Hex(hash.ComputeHash(bytes.ToArray())), entries = entries.ToArray() };
+            return new CatalogManifest { hash = DocumentModel.Hex(hash.ComputeHash(bytes.ToArray())), entries = entries.ToArray() };
+        }
+
+        private static void WriteCatalog(CatalogManifest manifest) {
             Directory.CreateDirectory("Assets/Resources/Collaboration");
             File.WriteAllBytes("Assets/Resources/Collaboration/catalog.json", WireJson.Encode(manifest));
             AssetDatabase.Refresh();
@@ -75,7 +98,7 @@ namespace ProtobotEditorTools {
         public static void BuildWindowsPlayer() => BuildPlayer(BuildTarget.StandaloneWindows64, BuildPath("--collab-build-output", "Collaboration/artifacts/players/Windows/Protobot.exe"));
         internal static string BuildPath(string option, string fallback) {
             var args = Environment.GetCommandLineArgs(); int index = Array.IndexOf(args, option);
-            if (index < 0) return Path.GetFullPath(fallback);
+            if (index < 0) return fallback == null ? null : Path.GetFullPath(fallback);
             if (index + 1 >= args.Length || string.IsNullOrWhiteSpace(args[index + 1]) || args[index + 1].StartsWith("-", StringComparison.Ordinal))
                 throw new BuildFailedException(option + " requires a destination path.");
             return Path.GetFullPath(args[index + 1]);
@@ -115,7 +138,7 @@ namespace ProtobotEditorTools {
         private static bool Required => Environment.GetEnvironmentVariable("PROTOBOT_BUNDLE_COLLABORATION") == "1";
         public void OnPreprocessBuild(BuildReport report) {
             if (!Required) return;
-            CollaborationSetup.ExportCatalog();
+            CollaborationSetup.ExportBuildCatalog();
             if (!File.Exists(Source(report.summary.platform))) throw new BuildFailedException("Publish the matching collaboration helper before building the player.");
         }
         public void OnPostprocessBuild(BuildReport report) {

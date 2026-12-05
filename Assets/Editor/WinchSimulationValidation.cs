@@ -163,7 +163,7 @@ namespace ProtobotEditorTools {
                     var drive = Body(shaftId);
                     var initialRotation = drive.transform.rotation;
                     var blocked = MechanismSimulation.Create(drive);
-                    Require(!blocked.HasMotion && blocked.WinchStatus?.Contains("one plane") == true, "Misaligned rope did not block its driven mechanism.");
+                    Require(!blocked.HasMotion && blocked.WinchStatus?.Contains("one plane") == true, "Misaligned rope did not block its driven mechanism: " + (blocked.WinchStatus ?? blocked.ConflictStatus ?? "no feedback"));
                     blocked.Evaluate(1);
                     Require(drive.transform.rotation == initialRotation, "A blocked winch still spun the drive shaft.");
                     Require(!tool.Begin(drive) && tool.Current == null, "Tool 5 entered a shaft-only preview for a blocked winch.");
