@@ -393,7 +393,7 @@ namespace Protobot.Simulation {
             if (!EvaluateSweep(seconds)) return;
             Time = seconds;
             linkage?.Accept();
-            foreach (var rope in routedWinches) rope.solver.Accept();
+
             AcceptContacts();
             RefreshInputControls();
             if (atStop) ContactStatus = "Joint against its travel stop";
@@ -403,6 +403,7 @@ namespace Protobot.Simulation {
                 Pose displacement = Displacement(track, seconds);
                 track.body.transform.SetPositionAndRotation(Point(displacement, track.start.position), displacement.rotation * track.start.rotation);
             }
+            AcceptRopePreviews();
             foreach (var (route, first, link, distancePerTurn) in chains)
                 if (route != null) route.SetTravel((float)(RelativeMotion(first, link.frame).Sum(term => Coordinate(term.node, seconds) * term.sign) / 360 * distancePerTurn));
         }
@@ -418,6 +419,7 @@ namespace Protobot.Simulation {
             Time = 0;
             linkage?.Reset();
             foreach (var rope in routedWinches) rope.solver.Reset();
+            ClearRopePreviews();
             ResetContacts();
             ResetInputControls();
         }

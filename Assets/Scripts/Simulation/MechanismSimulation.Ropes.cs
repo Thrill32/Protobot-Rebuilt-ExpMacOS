@@ -23,6 +23,40 @@ namespace Protobot.Simulation {
         private double RoutedTravel => routedWinches.Count == 0 ? 0 : routedWinches[0].solver.Travel;
         public double FreeRopeLength => routedWinches.Count == 0 ? 0 : routedWinches[0].solver.FreeLength;
 
+        public int MaterialRopeCount => routedWinches.Count;
+        public string MaterialRopeLabel(int index) => PartLabel(routedWinches[index].drum.body) + $" route {index + 1}";
+        public RopeMaterial GetRopeMaterial(int index) => routedWinches[index].solver.Material;
+        public double RopeSlack(int index) => routedWinches[index].solver.Slack;
+        public double RopeExtension(int index) => routedWinches[index].solver.Extension;
+
+        public bool SetRopeMaterial(int index, RopeMaterial material) {
+            if (index < 0 || index >= routedWinches.Count) return false;
+            var solver = routedWinches[index].solver;
+            var previous = solver.Material;
+            bool wasActive = solver.MaterialActive;
+            if (!solver.SetMaterial(material)) {
+                ConflictStatus = "Enter nonnegative rope slack within the wound length, and positive stiffness for a loaded rope.";
+                return false;
+            }
+            Evaluate(Time);
+            if (!HasConflict) return true;
+            solver.RestoreMaterial(previous, wasActive);
+            return false;
+        }
+
+        internal void ClearRopePreviews() {
+            foreach (var rope in routedWinches)
+                if (rope.route != null) rope.route.ClearMotionPreview();
+        }
+
+        private void AcceptRopePreviews() {
+            foreach (var rope in routedWinches) {
+                rope.solver.Accept();
+                if (rope.solver.MaterialActive && rope.route != null)
+                    rope.route.ShowMotionPreview(rope.solver.PreviewContour, rope.solver.PreviewBudget, (float)rope.solver.Slack);
+            }
+        }
+
         private bool TryAddGeneralRope(RopeRoute route, RopeRouteData data, Port drum, Func<GameObject, Node> nodeOf,
             IReadOnlyList<MechanismJointData> authored, IReadOnlyDictionary<string, SavedObject> saved, bool force) {
             var parts = RopeRoute.Resolve(data);

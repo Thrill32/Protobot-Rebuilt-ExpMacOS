@@ -15,7 +15,7 @@ namespace Protobot.Simulation {
             if (meshRenderer != null) meshRenderer.forceRenderingOff = value;
         }
 
-        public void Show(RopeRouteGeometry.Contour contour, bool preview = false, float availableLength = 0) {
+        public void Show(RopeRouteGeometry.Contour contour, bool preview = false, float availableLength = 0, float slack = 0) {
             if (displayed == contour) return;
             displayed = contour;
             if (contour == null) {
@@ -34,6 +34,7 @@ namespace Protobot.Simulation {
                 meshRenderer.sharedMaterial = material;
             }
             var points = preview ? contour.points : contour.WoundPoints(availableLength);
+            if (slack > .0001f) points = SlackTail(points, contour.normal, slack);
             float radius = RopeRouteGeometry.Diameter * .5f;
             var vertices = new Vector3[points.Length * Sides + 2];
             var normals = new Vector3[vertices.Length];
@@ -83,6 +84,22 @@ namespace Protobot.Simulation {
             mesh.normals = normals;
             mesh.triangles = indices;
             meshRenderer.enabled = true;
+        }
+
+        private static Vector3[] SlackTail(Vector3[] contour, Vector3 normal, float slack) {
+            Vector3 entry = contour[^2];
+            Vector3 end = contour[^1];
+            var tail = end - entry;
+            float straight = tail.magnitude;
+            float extended = straight + slack;
+            float rise = Mathf.Sqrt(Mathf.Max(0, extended * extended - straight * straight)) * .5f;
+            var across = Vector3.Cross(normal, tail).normalized;
+            if (Vector3.Dot(across, Vector3.down) < 0) across = -across;
+            var sag = new Vector3[contour.Length + 1];
+            System.Array.Copy(contour, sag, contour.Length - 1);
+            sag[^2] = (end + entry) * .5f + across * rise;
+            sag[^1] = end;
+            return sag;
         }
 
         private void OnDestroy() {

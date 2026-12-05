@@ -21,6 +21,8 @@ namespace Protobot.Simulation {
         internal JointPanel Joints { get; }
         private readonly Button inputButton;
         internal SimulationInputPanel InputPositions { get; }
+        internal RopeMaterialPanel RopeMaterial { get; }
+        private readonly Button ropeMaterialButton;
         private readonly Color accent = new(.18f, .67f, 1f, 1);
         public bool ContainsPointer => canvasObject != null && canvasObject.activeSelf && RectTransformUtility.RectangleContainsScreenPoint(panel, MouseInput.Position);
 
@@ -47,6 +49,7 @@ namespace Protobot.Simulation {
             jointsRect.anchoredPosition = new Vector2(-220, -33);
             Joints = new JointPanel(tool, panel);
             InputPositions = new SimulationInputPanel(tool, panel);
+            RopeMaterial = new RopeMaterialPanel(tool, panel);
             inputButton = Button(panel, "Additional Inputs", "Inputs…", -310, -33, 84, tool.ToggleInputPositions);
             var inputRect = (RectTransform)inputButton.transform;
             inputRect.anchorMin = inputRect.anchorMax = Vector2.one;
@@ -74,6 +77,7 @@ namespace Protobot.Simulation {
             speed.onValueChanged.AddListener(value => { if (!updating) tool.SetSpeed(value); });
             Button(controls, "Chain Route", "Chain route…", 550, 0, 156, tool.EditChainRoute);
             clock = Label(controls, "Clock", "", 12, new Vector2(14, -34), new Vector2(-202, 24));
+            ropeMaterialButton = Button(controls, "Rope Material Settings", "Rope material…", 406, -33, 136, tool.ToggleRopeMaterial);
             clearance = Button(controls, "Check Interference", "Check interference", 548, -33, 158, tool.ToggleInterference);
             timeline = Slider(controls, "Timeline", new Vector2(14, -66), new Vector2(700, 10), 0, 1);
             timeline.onValueChanged.AddListener(value => {
@@ -124,13 +128,13 @@ namespace Protobot.Simulation {
         public void Refresh() {
             if (canvasObject == null) return;
             canvasObject.SetActive(SimulationTool.IsActive);
-            if (!canvasObject.activeSelf) { Joints.SetVisible(false); InputPositions.Open(false); return; }
+            if (!canvasObject.activeSelf) { Joints.SetVisible(false); InputPositions.Open(false); RopeMaterial.Open(false); return; }
             inputGroup.interactable = !tool.IsTypingRotation && !tool.IsCommitting;
             ropeRoute.gameObject.SetActive(CollaborationSession.CanEdit && !Joints.Visible);
             jointsButton.interactable = CollaborationSession.CanPreview;
             jointsButton.GetComponentInChildren<Text>().text = Joints.Visible ? "Close joints" : "Joints…";
             var model = tool.Current;
-            if (model == null) InputPositions.Open(false);
+            if (model == null) { InputPositions.Open(false); RopeMaterial.Open(false); }
             inputButton.gameObject.SetActive((model?.Inputs.Count ?? 0) > 0 && !Joints.Visible);
             inputButton.GetComponentInChildren<Text>().text = InputPositions.Visible ? "Close inputs" : "Inputs…";
             pawl.gameObject.SetActive(model?.HasWinchPawl == true && !Joints.Visible);
@@ -145,17 +149,20 @@ namespace Protobot.Simulation {
             if (clutch.gameObject.activeSelf) reservedWidth += 130;
             help.rectTransform.sizeDelta = new Vector2(-reservedWidth, 22);
             float width = Mathf.Clamp(((RectTransform)canvasObject.transform).rect.width - 150, 260, 730);
-            panel.sizeDelta = new Vector2(width, Joints.Visible ? 236 : InputPositions.Visible ? 215 : tool.AnimationVisible ? 280 : 64);
+            panel.sizeDelta = new Vector2(width, Joints.Visible ? 236 : InputPositions.Visible ? 215 : RopeMaterial.Visible ? 196 : tool.AnimationVisible ? 280 : 64);
             // Scale just the animation interior on narrower windows; the status remains readable.
             controls.localScale = Vector3.one * Mathf.Min(1, width / 730);
             Joints.Resize(width);
             InputPositions.Resize(width);
             InputPositions.Refresh();
-            controls.gameObject.SetActive(tool.AnimationVisible && !Joints.Visible && !InputPositions.Visible);
+            RopeMaterial.Resize(width);
+            RopeMaterial.Refresh();
+            ropeMaterialButton.gameObject.SetActive(model?.MaterialRopeCount > 0);
+            controls.gameObject.SetActive(tool.AnimationVisible && !Joints.Visible && !InputPositions.Visible && !RopeMaterial.Visible);
             status.text = "Simulation · " + tool.Status + (model?.DriverRotates == true
                 ? $" · {model.DriverDegrees:0.##}° relative / {model.GlobalDriverDegrees:0.##}° global" : "");
             if (model?.HasWinch == true) status.text += $" · {RopeTravel(model.RopeTravel)}";
-            help.text = Joints.Visible || InputPositions.Visible ? "" : tool.ControlsText;
+            help.text = Joints.Visible || InputPositions.Visible || RopeMaterial.Visible ? "" : tool.ControlsText;
             play.interactable = reset.interactable = model != null && !tool.IsCommitting;
             commit.interactable = tool.CanSetPose;
             playLabel.text = tool.IsPlaying ? "Pause" : "Play";

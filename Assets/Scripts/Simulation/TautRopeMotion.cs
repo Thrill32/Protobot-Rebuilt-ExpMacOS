@@ -14,9 +14,19 @@ namespace Protobot.Simulation {
         private readonly Contour rest;
         private readonly double extraWound, ropeBudget;
         private readonly Groove[] grooves;
-        private readonly double[] rolls;
+        private readonly double[] rolls, acceptedRolls, rollOffsets, pendingOffsets;
         private readonly bool[] movesWithLoad;
         private double acceptedTravel, pendingTravel, pendingPayout, pendingLength;
+        private double pendingSlack, pendingExtension;
+        private Contour pendingContour;
+        private RopeMaterial material;
+        private bool materialActive, acceptedSlack;
+        internal bool MaterialActive => materialActive;
+        internal RopeMaterial Material => material;
+        internal double Slack { get; private set; }
+        internal double Extension { get; private set; }
+        internal Contour PreviewContour { get; private set; }
+        internal float PreviewBudget => (float)(FreeLength + Math.Max(0, extraWound - material.SlackAtStart - Travel));
 
         internal TautRopeMotion(Groove[] grooves, int[] wraps, Vector3 start, Vector3 end, Contour rest, double budget, bool[] movesWithLoad) {
             this.restGrooves = grooves;
@@ -29,20 +39,51 @@ namespace Protobot.Simulation {
             extraWound = (rest.FullDrumTurns((float)budget) * rest.DrumCircumference) + rest.drumWrapLength;
             this.grooves = new Groove[grooves.Length];
             rolls = new double[grooves.Length];
+            acceptedRolls = new double[grooves.Length];
+            rollOffsets = new double[grooves.Length];
+            pendingOffsets = new double[grooves.Length];
             Reset();
         }
 
         internal double Travel { get; private set; }
         internal double FreeLength { get; private set; }
-        internal double WoundLength => extraWound - Travel;
         internal double PayoutFromDrum(double degrees) => degrees * Math.PI / 180 * rest.drumRadius * Sign(0);
+
+        internal bool SetMaterial(RopeMaterial value) {
+            if (!value.Valid || value.SlackAtStart > extraWound + LengthTolerance) return false;
+            material = value;
+            materialActive = true;
+            return true;
+        }
+
+        internal void RestoreMaterial(RopeMaterial previous, bool wasActive) {
+            material = previous;
+            materialActive = wasActive;
+        }
 
         internal void Accept() {
             acceptedTravel = pendingTravel;
             Travel = pendingPayout;
             FreeLength = pendingLength;
+            Slack = pendingSlack;
+            Extension = pendingExtension;
+            PreviewContour = pendingContour;
+            acceptedSlack = Slack > LengthTolerance;
+            Array.Copy(rolls, acceptedRolls, rolls.Length);
+            Array.Copy(pendingOffsets, rollOffsets, rolls.Length);
         }
-        internal void Reset() { acceptedTravel = pendingTravel = pendingPayout = Travel = 0; pendingLength = FreeLength = rest.FreeLength; }
+        internal void Reset() {
+            acceptedTravel = pendingTravel = pendingPayout = Travel = 0;
+            pendingLength = FreeLength = rest.FreeLength;
+            pendingSlack = Slack = material.SlackAtStart;
+            pendingExtension = Extension = 0;
+            acceptedSlack = Slack > LengthTolerance;
+            PreviewContour = pendingContour = null;
+            Array.Clear(rolls, 0, rolls.Length);
+            Array.Clear(acceptedRolls, 0, acceptedRolls.Length);
+            Array.Clear(rollOffsets, 0, rollOffsets.Length);
+            Array.Clear(pendingOffsets, 0, pendingOffsets.Length);
+        }
 
         internal bool Solve(IReadOnlyList<Pose> grooveMotions, Pose attachmentMotion, Vector3 guide, double payout,
             double minimum, double maximum, out Vector3 displacement, out string reason) {
@@ -51,8 +92,8 @@ namespace Protobot.Simulation {
             for (int i = 0; i < grooves.Length; i++) grooves[i] = restGrooves[i].Moved(grooveMotions[i]);
             Vector3 startPoint = Point(grooveMotions[0], start);
             Vector3 endPoint = Point(attachmentMotion, end);
-            double targetLength = rest.FreeLength + payout;
-            if (payout > extraWound + LengthTolerance || targetLength > ropeBudget + LengthTolerance || targetLength <= 0) {
+            double natural = rest.FreeLength + material.SlackAtStart + payout;
+            if (payout + material.SlackAtStart > extraWound + LengthTolerance || natural > ropeBudget + LengthTolerance || natural <= 0) {
                 reason = "The drum has reached the available rope length.";
                 return false;
             }
@@ -67,6 +108,21 @@ namespace Protobot.Simulation {
 
             double position = Math.Clamp(acceptedTravel, minimum, maximum);
             if (!Sample(position, out var contour, out reason)) return false;
+            double heldLength = contour.FreeLength;
+            double excess = natural - heldLength;
+            if (materialActive && excess > LengthTolerance) {
+                pendingSlack = excess;
+                pendingExtension = 0;
+                pendingPayout = payout;
+                pendingLength = heldLength;
+                pendingTravel = position;
+                pendingContour = contour;
+                displacement = guide * (float)position;
+                Array.Copy(acceptedRolls, rolls, rolls.Length);
+                Array.Copy(rollOffsets, pendingOffsets, rollOffsets.Length);
+                return true;
+            }
+            double targetLength = natural + material.Extension;
             for (int attempt = 0; attempt < 36; attempt++) {
                 double residual = contour.FreeLength - targetLength;
                 if (Math.Abs(residual) <= LengthTolerance) {
@@ -74,8 +130,18 @@ namespace Protobot.Simulation {
                     displacement = guide * (float)position;
                     pendingLength = contour.FreeLength;
                     pendingPayout = payout;
+                    pendingContour = contour;
+                    pendingSlack = 0;
+                    pendingExtension = material.Extension;
+                    Array.Copy(rollOffsets, pendingOffsets, rollOffsets.Length);
+                    if (acceptedSlack && Sample(acceptedTravel, out var atContact, out _)) {
+                        double contactPayout = atContact.FreeLength - rest.FreeLength - material.SlackAtStart;
+                        MeasureRolls(atContact, grooveMotions, contactPayout);
+                        for (int i = 1; i < rolls.Length; i++) pendingOffsets[i] = acceptedRolls[i] - rolls[i];
+                    }
                     Sample(position, out contour, out _);
                     MeasureRolls(contour, grooveMotions, payout);
+                    for (int i = 1; i < rolls.Length; i++) rolls[i] += pendingOffsets[i];
                     reason = null;
                     return true;
                 }

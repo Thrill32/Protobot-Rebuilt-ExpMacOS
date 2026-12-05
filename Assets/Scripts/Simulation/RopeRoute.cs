@@ -13,6 +13,7 @@ namespace Protobot.Simulation {
         private SavedObject[] parts;
         private Matrix4x4[] matrices;
         private bool[] handedness;
+        private bool motionPreview;
         public RopeRouteData Data => data.Snapshot();
         public IEnumerable<string> MemberIds => data.MemberIds;
 
@@ -59,6 +60,18 @@ namespace Protobot.Simulation {
             }
             StateSystem.AddState(new RopeElement(route, true));
             return true;
+        }
+
+        internal void ShowMotionPreview(RopeRouteGeometry.Contour contour, float budget, float slack) {
+            motionPreview = true;
+            visual.Show(contour, availableLength: budget, slack: slack);
+        }
+
+        internal void ClearMotionPreview() {
+            if (!motionPreview) return;
+            motionPreview = false;
+            matrices = null;
+            RefreshVisual();
         }
 
         internal void SetPreviewHidden(bool hidden) => visual.SetHidden(hidden);
@@ -123,7 +136,7 @@ namespace Protobot.Simulation {
         private void LateUpdate() => RefreshVisual();
 
         private void RefreshVisual() {
-            if (data == null) return;
+            if (data == null || motionPreview) return;
             if (parts == null || parts.Any(part => !Live(part))) {
                 parts = Resolve(data);
                 matrices = null;

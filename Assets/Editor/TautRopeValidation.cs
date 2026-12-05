@@ -24,6 +24,11 @@ namespace ProtobotEditorTools {
             EditorApplication.EnterPlaymode();
         }
 
+        public static void MaterialSmoke() {
+            SessionState.SetBool(Key + ".Material", true);
+            Smoke();
+        }
+
         [InitializeOnLoadMethod] private static void Resume() {
             if (SessionState.GetBool(Key, false)) EditorApplication.update += Tick;
         }
@@ -42,16 +47,23 @@ namespace ProtobotEditorTools {
                 GameObject.Find("Launch Canvas")?.SetActive(false);
                 GameObject.Find("Splash Screen")?.SetActive(false);
                 var tool = Object.FindFirstObjectByType<SimulationTool>();
-                Check(tool, false);
-                SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
-                Check(tool, true);
-                Debug.Log("Taut rope smoke passed: moving pulley block and independent lift stages, analytic line travel and pulley phase, limits, reverse, reset, accepted file poses, cancellation and one-step Set Pose history.");
+                if (SessionState.GetBool(Key + ".Material", false)) {
+                    SessionState.SetBool(Key + ".Material", false);
+                    Check(tool, false, materialCheck: true);
+                    Debug.Log("Rope material smoke passed: slack and take-up, pulley release and re-engagement, stiffness and applied tension, moving span length, accepted saves, reset, cancellation and one-step history.");
+                }
+                else {
+                    Check(tool, false);
+                    SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
+                    Check(tool, true);
+                    Debug.Log("Taut rope smoke passed: moving pulley block and independent lift stages, analytic line travel and pulley phase, limits, reverse, reset, accepted file poses, cancellation and one-step Set Pose history.");
+                }
                 EditorApplication.Exit(0);
             }
             catch (Exception ex) { Debug.LogException(ex); EditorApplication.Exit(1); }
         }
 
-        private static void Check(SimulationTool tool, bool multiStage) {
+        private static void Check(SimulationTool tool, bool multiStage, bool materialCheck = false) {
             var ground = Part("PLTE-1-1", new Vector3(0, 0, -2));
             var block = Part("PLTE-1-1", new Vector3(1, -4, -2));
             var drumShaft = Part("SHFT-Normal-2", Vector3.zero);
@@ -87,6 +99,10 @@ namespace ProtobotEditorTools {
             tool.Seek(0);
             Require(!tool.Current.HasConflict, tool.Current.ConflictStatus);
             double initialLength = tool.Current.FreeRopeLength;
+            if (materialCheck) {
+                Material();
+                return;
+            }
             Step(50, .18, .16);
             Step(-25, .11, .13);
             Step(30, -.12, -.08);
@@ -122,6 +138,66 @@ namespace ProtobotEditorTools {
             foreach (var pair in baseline) { pair.Key.transform.DOComplete(); PoseIs(pair.Key, pair.Value); }
             StateSystem.instance.Redo();
             foreach (var pair in accepted) { pair.Key.transform.DOComplete(); PoseIs(pair.Key, pair.Value); }
+
+            void Material() {
+                var model = tool.Current;
+                var specification = new RopeMaterial(.4, 500, 30);
+                Require(!tool.SetRopeMaterial(0, new RopeMaterial(.4, 0, 30)), "Nonzero applied tension was accepted without a stiffness.");
+                Require(tool.SetRopeMaterial(0, specification), model.ConflictStatus);
+                Close(model.RopeSlack(0), .4, "initial slack");
+                var original = baseline[load.gameObject].position;
+                var originalRoll = lower.transform.rotation;
+                Travel(-.2);
+                Close(model.RopeSlack(0), .2, "drum take-up before contact");
+                Near(load.transform.position, original, "slack does not pull the load");
+                Require(Quaternion.Angle(lower.transform.rotation, originalRoll) < .1f, "A slack route spun its pulley.");
+                Travel(-.5);
+                Close(model.RopeSlack(0), 0, "taut route");
+                Close(model.RopeExtension(0), .06, "Hooke-law stretch");
+                Near(load.transform.position, original - guide * .04f, "take-up plus elastic extension");
+                Travel(-.58);
+                Near(load.transform.position, original - guide * .12f, "additional take-up");
+                Travel(-.4);
+                Close(model.RopeSlack(0), .12, "payout goes slack");
+                Close(model.RopeExtension(0), 0, "slack carries no stretch");
+                var releasedRoll = lower.transform.rotation;
+                var repeated = new[] { (blockSlide, MechanismInputMode.Driven, .05) };
+                Require(model.SetInputs(repeated, -.4 / (Math.PI / 180 * Radius)), model.ConflictStatus);
+                Close(model.RopeSlack(0), .02, "moving block takes up two free spans");
+                Require(Quaternion.Angle(lower.transform.rotation, releasedRoll) < .1f, "Moving a slack support spun its pulley.");
+                Require(model.SetInputs(new[] { (blockSlide, MechanismInputMode.Driven, .09) }, -.4 / (Math.PI / 180 * Radius)), model.ConflictStatus);
+                Close(model.RopeSlack(0), 0, "support movement retensions the rope");
+                Close(model.RopeExtension(0), .06, "retensioned extension");
+                var accepted = SceneBuild.ToBuildData();
+                Near(accepted.parts.Single(part => part.connectionId == load.ConnectionId).GetPos(), original, "private slack preview save");
+                tool.ResetMotion();
+                Near(load.transform.position, original, "material reset");
+                Close(model.RopeSlack(0), .4, "reset restores starting slack");
+                int history = StateSystem.curIndex;
+                Travel(-.58);
+                tool.Cancel();
+                Require(StateSystem.curIndex == history, "Cancel added a rope edit.");
+                foreach (var pair in baseline) PoseIs(pair.Key, pair.Value);
+                Require(tool.Begin(drumShaft.gameObject) && tool.SetRopeMaterial(0, specification), "Could not restart the material preview.");
+                model = tool.Current;
+                Travel(-.58);
+                var destination = load.transform.position;
+                tool.Commit();
+                Require(StateSystem.curIndex == history + 1, "Stretch preview did not commit one pose.");
+                StateSystem.instance.Undo();
+                load.transform.DOComplete();
+                Near(load.transform.position, original, "undo stretched pose");
+                StateSystem.instance.Redo();
+                load.transform.DOComplete();
+                Near(load.transform.position, destination, "redo stretched pose");
+
+                void Travel(double inches) {
+                    tool.Seek(inches / (Math.PI / 2 * Radius));
+                    Require(!model.HasConflict, model.ConflictStatus);
+                }
+                void Close(double actual, double expected, string label) => Require(Math.Abs(actual - expected) < .001,
+                    $"{label}: expected {expected:0.####}, saw {actual:0.####}");
+            }
 
             void Step(double angle, double blockTravel, double stageTravel) {
                 var inputs = multiStage ? new[] { (blockSlide, MechanismInputMode.Driven, blockTravel),

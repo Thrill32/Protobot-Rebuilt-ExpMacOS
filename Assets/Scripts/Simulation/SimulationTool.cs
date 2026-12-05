@@ -215,6 +215,7 @@ namespace Protobot.Simulation {
             bool open = !panel.Joints.Visible;
             RestorePreview();
             panel.InputPositions.Open(false);
+            panel.RopeMaterial.Open(false);
             panel.Joints.SetVisible(open, selected);
             consumedFrame = Time.frameCount;
             panel.Refresh();
@@ -250,6 +251,7 @@ namespace Protobot.Simulation {
             playing = false;
             beganFrame = Time.frameCount;
             lastPointer = Mouse.current != null ? Mouse.current.position.ReadValue() : default;
+            panel.RopeMaterial.Open(false);
             panel.InputPositions.Open(!panel.InputPositions.Visible);
             panel.Refresh();
         }
@@ -268,6 +270,24 @@ namespace Protobot.Simulation {
             bool success = simulation.SetInputs(changes, primary);
             panel.Refresh();
             return success;
+        }
+
+        internal void ToggleRopeMaterial() {
+            if (simulation?.MaterialRopeCount is not > 0 || committing || IsTypingRotation) return;
+            playing = false;
+            beganFrame = Time.frameCount;
+            lastPointer = Mouse.current != null ? Mouse.current.position.ReadValue() : default;
+            panel.InputPositions.Open(false);
+            panel.RopeMaterial.Open(!panel.RopeMaterial.Visible);
+            panel.Refresh();
+        }
+
+        public bool SetRopeMaterial(int route, RopeMaterial material) {
+            if (simulation == null || committing || IsTypingRotation) return false;
+            playing = false;
+            bool applied = simulation.SetRopeMaterial(route, material);
+            panel.Refresh();
+            return applied;
         }
 
         public void ToggleInterference() {
@@ -309,6 +329,7 @@ namespace Protobot.Simulation {
                 StateSystem.AddEmptyState();
                 ObjectElement.AddObjectElements(changed.Select(t => t.body).ToList());
             }
+            simulation.ClearRopePreviews();
             simulation = null;
             RefreshConnections();
             consumedFrame = Time.frameCount;
@@ -408,6 +429,10 @@ namespace Protobot.Simulation {
 
         private void ReadInput(Mouse mouse, Keyboard keyboard) {
             if (committing || CollaborationSession.BlocksUIInput || !CollaborationSession.CanPreview) return;
+            if (panel.RopeMaterial.Visible) {
+                if (keyboard?.escapeKey.wasPressedThisFrame == true) ToggleRopeMaterial();
+                return;
+            }
             if (panel.InputPositions.Visible) {
                 if (keyboard?.escapeKey.wasPressedThisFrame == true) ToggleInputPositions();
                 return;
