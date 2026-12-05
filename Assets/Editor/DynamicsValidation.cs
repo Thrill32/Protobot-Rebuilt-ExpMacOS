@@ -41,6 +41,8 @@ namespace ProtobotEditorTools {
                 GameObject.Find("Launch Canvas")?.SetActive(false);
                 GameObject.Find("Splash Screen")?.SetActive(false);
                 var tool = Object.FindFirstObjectByType<SimulationTool>();
+                CatalogDefaults(tool);
+                SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
                 Flywheel(tool);
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
                 GravityAndFriction();
@@ -54,6 +56,54 @@ namespace ProtobotEditorTools {
             catch (Exception ex) { Debug.LogException(ex); EditorApplication.Exit(1); }
         }
 
+        private static void CatalogDefaults(SimulationTool tool) {
+            foreach (string motorId in new[] { "MOTR-11W", "MOTR-5.5W" }) {
+                var motor = Part(motorId, Vector3.zero).GetComponent<Motor>();
+                var seated = motor.GetShaftDisplacement(2, false);
+                var shaft = Part("SHFT-Normal-2", seated.translation.Position);
+                shaft.transform.forward = motor.ShaftHole.transform.forward;
+                var winch = Part("WDRM", Vector3.right * 4);
+                tool.Activate();
+                Require(tool.Begin(motor.gameObject), "Could not start the catalog motor.");
+                var model = tool.Current;
+                bool cartridges = motorId == "MOTR-11W";
+                Require(model.HasDynamicsCartridge == cartridges, "Wrong cartridge availability.");
+                Require(model.TryDynamicsMotor(100, out var speed, out var torque, out _), "Motor defaults were missing.");
+                Near(speed, cartridges ? 100 : 200, .001, "published motor speed");
+                Near(torque, cartridges ? 2.1 : .5, .001, "published motor torque");
+                Require(model.TryDynamicsMotor(600, out speed, out torque, out _), "Cartridge values were missing.");
+                Near(speed, cartridges ? 600 : 200, .001, "cartridge speed");
+                Near(torque, cartridges ? .35 : .5, .001, "cartridge torque");
+                Require(model.TryDynamicsBody(shaft, 0, out var mass, out var source) && source.Contains("volume"),
+                    "CAD-based shaft mass was missing.");
+                Near(mass.MassKg, .00402, .00065, "2-inch steel shaft mass");
+                Require(model.TryDynamicsBody(winch, 0, out mass, out source) && source.Contains("published"), "Published drum mass missing.");
+                Near(mass.MassKg, .01089, .0001, "published drum mass");
+                typeof(SimulationTool).GetMethod("ToggleDynamicsPanel", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic).Invoke(tool, null);
+                var fields = Object.FindObjectsByType<UnityEngine.UI.InputField>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+                Require(fields.Single(field => field.name == "No-load speed (rpm)").text == "200", "The Dynamics panel did not preload the motor speed.");
+                Object.FindObjectsByType<UnityEngine.UI.Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)
+                    .Single(button => button.name == "Start Dynamics").onClick.Invoke();
+                Require(model.IsDynamics && model.AdvanceDynamics(.25), model.DynamicsStatus ?? "Catalog Dynamics did not start.");
+                Require(model.DynamicsSpeedRpm > 0 && model.DynamicsSpeedRpm < 205, "Unloaded catalog motor speed became unstable.");
+                tool.Cancel();
+                SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
+            }
+
+            var arm = Part("CCHL-1x2-5", Vector3.zero);
+            Hinge(arm);
+            var mechanism = MechanismSimulation.Create(arm);
+            Require(mechanism.TryDynamicsBody(arm, 0, out var data, out _) && data.MassKg > .003,
+                "The structural channel did not receive an estimated mass.");
+            var unknown = Part("CCHL-1x2-5", Vector3.right * 10);
+            unknown.GetComponent<SavedObject>().id = "Error";
+            Hinge(unknown);
+            mechanism = MechanismSimulation.Create(unknown);
+            Require(!mechanism.BeginDynamics(Settings(applied: 1), false) && mechanism.DynamicsStatus.Contains("mass"),
+                "An unknown part started without a mass or manual override.");
+        }
+
         private static void Flywheel(SimulationTool tool) {
             var shaft = Part("SHFT-Normal-2", Vector3.zero);
             string shaftId = shaft.GetComponent<SavedObject>().ConnectionId;
@@ -61,7 +111,6 @@ namespace ProtobotEditorTools {
             Require(tool.Begin(shaft), "Could not start the flywheel preview.");
             var model = tool.Current;
             var motor = Settings(stall: 2, rpm: 60, command: 1);
-            Require(!tool.BeginDynamics(motor) && model.DynamicsStatus.Contains("mass"), "Missing inertia was silently accepted.");
             Require(model.SetBodyDynamics(shaft, Body(1, .1)), "Could not set the flywheel inertia.");
             Require(tool.BeginDynamics(motor), model.DynamicsStatus);
             Require(model.AdvanceDynamics(.25), model.DynamicsStatus);

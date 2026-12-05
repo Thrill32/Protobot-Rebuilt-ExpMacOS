@@ -68,12 +68,18 @@ namespace Protobot.Simulation {
             // An unpowered motor is open circuit. A powered DC motor follows the
             // linear stall/free-speed pair and develops braking torque above its no-load speed.
             double noLoad = settings.FreeSpeedRpm * 2 * Math.PI / 60;
-            MotorTorque = settings.Drive == 0 || settings.StallTorque == 0 ? 0 :
-                Math.Clamp(settings.StallTorque * (settings.Drive - Speed / noLoad), -settings.StallTorque, settings.StallTorque);
+            bool powered = settings.Drive != 0 && settings.StallTorque > 0;
+            double motorSlope = powered ? settings.StallTorque / noLoad : 0;
+            double commandedTorque = settings.StallTorque * settings.Drive;
+            MotorTorque = MotorAt(Speed);
+
+            double MotorAt(double speed) => powered
+                ? Math.Clamp(commandedTorque - motorSlope * speed, -settings.StallTorque, settings.StallTorque)
+                : 0;
             double dryTorque = settings.DryFriction;
             double external = gravityTorque + settings.AppliedTorque;
-            double frictionless = MotorTorque + external - settings.ViscousFriction * Speed -
-                .5 * inertiaGradient * Speed * Speed;
+            double applied = external - .5 * inertiaGradient * Speed * Speed;
+            double frictionless = MotorTorque + applied - settings.ViscousFriction * Speed;
             // Coulomb friction at the worm blocks output-side backdrive when the lead angle is below the friction angle.
             double backdrive = directWormDrive ? gravityTorque : gravityTorque + settings.AppliedTorque + MotorTorque;
             double driveTorque = directWormDrive ? settings.AppliedTorque + MotorTorque : 0;
@@ -87,8 +93,16 @@ namespace Protobot.Simulation {
                 return (Angle, 0);
             }
             double kinetic = dryTorque * Math.Sign(Math.Abs(Speed) < RestSpeed ? frictionless : Speed);
-            double speed = Speed + dt * (frictionless - kinetic) / inertia;
-            if (Math.Sign(speed) != Math.Sign(Speed) && Math.Abs(frictionless) <= dryTorque) speed = 0;
+            // Solve the motor slope and viscous damping implicitly. A catalog
+            // motor can reach free speed within one step on an unloaded shaft.
+            double acceleration = inertia / dt;
+            double resistance = acceleration + settings.ViscousFriction;
+            double momentum = acceleration * Speed + applied - kinetic;
+            double speed = (momentum + commandedTorque) / (resistance + motorSlope);
+            if (!powered || Math.Abs(commandedTorque - motorSlope * speed) > settings.StallTorque)
+                speed = (momentum + MotorAt(speed)) / resistance;
+            if (Math.Sign(speed) != Math.Sign(Speed) && Math.Abs(commandedTorque + applied) <= dryTorque) speed = 0;
+            MotorTorque = MotorAt(speed);
             Status = "Running";
             return (Angle + dt * speed, speed);
         }

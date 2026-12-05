@@ -212,6 +212,10 @@ namespace ProtobotEditorTools {
                 tool.Seek(0);
                 Require(model.Advance(.5) && model.RopeTravel < 0, "Winch playback did not start by pulling the load with the pawl disengaged.");
                 CheckMotion(model.Time);
+                double woundIn = model.RopeTravel;
+                Require(model.Advance(.25, reversePlayback: true) && model.RopeTravel > woundIn,
+                    "Reverse winch playback did not pay out.");
+                CheckMotion(model.Time);
                 tool.Cancel();
                 foreach (var id in assemblyIds) Match(id, originals[id]);
 

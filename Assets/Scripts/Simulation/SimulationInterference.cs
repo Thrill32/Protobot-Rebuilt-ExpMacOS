@@ -12,59 +12,143 @@ namespace Protobot.Simulation {
             public Collider collider;
             public Pose start;
             public Bounds bounds;
-            public MeshSurface surface;
+            public Mesh geometry;
             public Matrix4x4 meshToWorld;
         }
 
+        private sealed class BoundsNode {
+            internal Bounds bounds;
+            internal BoundsNode left, right;
+            internal int shape;
+
+            internal Bounds Refit(EvaluatedShape[] evaluated) {
+                if (left == null) return bounds = evaluated[shape].bounds;
+                bounds = left.Refit(evaluated);
+                bounds.Encapsulate(right.Refit(evaluated));
+                return bounds;
+            }
+        }
+
+        private struct EvaluatedShape {
+            internal Pose pose;
+            internal Pose motion;
+            internal Bounds bounds;
+            internal Matrix4x4 mesh, inverse;
+            internal bool inverted;
+        }
+
         private readonly Shape[] shapes;
-        private readonly (int a, int b)[] pairs;
-        private readonly (Pose pose, Matrix4x4 mesh, Bounds bounds)[] evaluated;
+        private readonly int[] moving;
+        private readonly BoundsNode movingTree, stationaryTree;
+        private readonly EvaluatedShape[] evaluated;
+        private readonly Dictionary<Mesh, MeshSurface> surfaces = new();
+        private readonly Dictionary<(int, int), bool> startingOverlaps = new();
+        private static readonly Pose Identity = new(Vector3.zero, Quaternion.identity);
 
         internal SimulationInterference(Shape[] shapes) {
             this.shapes = shapes;
-            evaluated = new (Pose, Matrix4x4, Bounds)[shapes.Length];
-            Place(_ => new Pose(Vector3.zero, Quaternion.identity));
-            var candidates = new List<(int, int)>();
-            for (int i = 0; i < shapes.Length; i++) for (int j = 0; j < i; j++) {
-                var a = shapes[i];
-                var b = shapes[j];
-                if (a.node == b.node || !a.moves && !b.moves || Overlap(i, j)) continue;
-                candidates.Add((i, j));
+            evaluated = new EvaluatedShape[shapes.Length];
+            var movingIndices = new List<int>();
+            var stationaryIndices = new List<int>();
+            for (int i = 0; i < shapes.Length; i++) {
+                var shape = shapes[i];
+                (shape.moves ? movingIndices : stationaryIndices).Add(i);
+                evaluated[i] = new EvaluatedShape { pose = shape.start, motion = Identity, mesh = shape.meshToWorld, bounds = shape.bounds };
             }
-            pairs = candidates.ToArray();
+            moving = movingIndices.ToArray();
+            movingTree = BuildTree(moving, 0, moving.Length);
+            stationaryTree = BuildTree(stationaryIndices.ToArray(), 0, stationaryIndices.Count);
+        }
+
+        private BoundsNode BuildTree(int[] indices, int start, int count) {
+            if (count == 0) return null;
+            int index = indices[start];
+            var tree = new BoundsNode { bounds = shapes[index].bounds, shape = index };
+            if (count == 1) return tree;
+            for (int i = start + 1; i < start + count; i++) tree.bounds.Encapsulate(shapes[indices[i]].bounds);
+            int axis = LongestAxis(tree.bounds);
+            Array.Sort(indices, start, count, Comparer<int>.Create((a, b) => shapes[a].bounds.center[axis].CompareTo(shapes[b].bounds.center[axis])));
+            int half = count / 2;
+            tree.left = BuildTree(indices, start, half);
+            tree.right = BuildTree(indices, start + half, count - half);
+            return tree;
         }
 
         internal bool Check(Func<GameObject, Pose> displacement, out string message) {
-            Place(displacement);
-            foreach (var (a, b) in pairs) {
-                if (!Overlap(a, b)) continue;
-                message = $"Interference between {MechanismSimulation.PartLabel(shapes[a].body)} and {MechanismSimulation.PartLabel(shapes[b].body)}.";
+            foreach (int index in moving) {
+                var shape = shapes[index];
+                var motion = displacement(shape.body);
+                var transform = Matrix4x4.TRS(motion.position, motion.rotation, Vector3.one);
+                evaluated[index] = new EvaluatedShape {
+                    pose = new Pose(transform.MultiplyPoint3x4(shape.start.position), motion.rotation * shape.start.rotation),
+                    motion = motion, mesh = transform * shape.meshToWorld, bounds = TransformBounds(transform, shape.bounds)
+                };
+            }
+            movingTree?.Refit(evaluated);
+            foreach (int index in moving) {
+                int other = FindOverlap(index, stationaryTree, movingPair: false);
+                if (other < 0) other = FindOverlap(index, movingTree, movingPair: true);
+                if (other < 0) continue;
+                message = $"Interference between {MechanismSimulation.PartLabel(shapes[index].body)} and {MechanismSimulation.PartLabel(shapes[other].body)}.";
                 return false;
             }
             message = null;
             return true;
         }
 
-        private void Place(Func<GameObject, Pose> displacement) {
-            for (int i = 0; i < shapes.Length; i++) {
-                var shape = shapes[i];
-                var motion = displacement(shape.body);
-                var transform = Matrix4x4.TRS(motion.position, motion.rotation, Vector3.one);
-                evaluated[i] = (new Pose(transform.MultiplyPoint3x4(shape.start.position), motion.rotation * shape.start.rotation),
-                    transform * shape.meshToWorld, TransformBounds(transform, shape.bounds));
+        private int FindOverlap(int index, BoundsNode tree, bool movingPair) {
+            if (tree == null || !tree.bounds.Intersects(evaluated[index].bounds)) return -1;
+            if (tree.left != null) {
+                int found = FindOverlap(index, tree.left, movingPair);
+                return found >= 0 ? found : FindOverlap(index, tree.right, movingPair);
             }
+            int other = tree.shape;
+            if (movingPair && other <= index || shapes[index].node == shapes[other].node) return -1;
+            ref var first = ref evaluated[index];
+            ref var second = ref evaluated[other];
+            // Bodies undergoing the same rigid motion cannot gain a new collision.
+            if (first.motion.position.Equals(second.motion.position) && first.motion.rotation.Equals(second.motion.rotation)) return -1;
+            if (StartedOverlapping(index, other)) return -1;
+            if (shapes[index].geometry != null && shapes[other].geometry != null && !second.inverted) {
+                second.inverse = second.mesh.inverse;
+                second.inverted = true;
+            }
+            return Intersects(index, other, first.pose, second.pose, first.mesh, second.inverse) ? other : -1;
         }
 
-        private bool Overlap(int a, int b) {
-            var first = evaluated[a];
-            var second = evaluated[b];
+        private bool StartedOverlapping(int a, int b) {
+            var first = shapes[a];
+            var second = shapes[b];
             if (!first.bounds.Intersects(second.bounds)) return false;
+            var pair = (a, b);
+            if (!startingOverlaps.TryGetValue(pair, out bool overlap)) {
+                overlap = Intersects(a, b, first.start, second.start, first.meshToWorld,
+                    first.geometry != null && second.geometry != null ? second.meshToWorld.inverse : default);
+                startingOverlaps.Add(pair, overlap);
+            }
+            return overlap;
+        }
+
+        private bool Intersects(int a, int b, Pose first, Pose second, Matrix4x4 firstMesh, Matrix4x4 secondInverse) {
             var shapeA = shapes[a];
             var shapeB = shapes[b];
-            if (shapeA.surface != null && shapeB.surface != null)
-                return shapeA.surface.Crosses(shapeB.surface, second.mesh.inverse * first.mesh);
-            return Physics.ComputePenetration(shapeA.collider, first.pose.position, first.pose.rotation,
-                shapeB.collider, second.pose.position, second.pose.rotation, out _, out float depth) && depth > .001f;
+            if (shapeA.geometry != null && shapeB.geometry != null)
+                return Surface(shapeA.geometry).Crosses(Surface(shapeB.geometry), secondInverse * firstMesh);
+            return Physics.ComputePenetration(shapeA.collider, first.position, first.rotation,
+                shapeB.collider, second.position, second.rotation, out _, out float depth) && depth > .001f;
+        }
+
+        private MeshSurface Surface(Mesh geometry) {
+            if (!surfaces.TryGetValue(geometry, out var surface)) {
+                surface = new MeshSurface(geometry);
+                surfaces.Add(geometry, surface);
+            }
+            return surface;
+        }
+
+        private static int LongestAxis(Bounds bounds) {
+            Vector3 extents = bounds.extents;
+            return extents.x > extents.y ? (extents.x > extents.z ? 0 : 2) : (extents.y > extents.z ? 1 : 2);
         }
 
         internal static Bounds TransformBounds(Matrix4x4 transform, Bounds bounds) {
@@ -113,8 +197,7 @@ namespace Protobot.Simulation {
                 for (int i = start + 1; i < start + count; i++) bounds.Encapsulate(triangles[i].bounds);
                 var region = new Region { bounds = bounds, start = start, count = count };
                 if (count <= 8) return region;
-                Vector3 extents = bounds.extents;
-                int axis = extents.x > extents.y ? (extents.x > extents.z ? 0 : 2) : (extents.y > extents.z ? 1 : 2);
+                int axis = LongestAxis(bounds);
                 Array.Sort(triangles, start, count, Comparer<Triangle>.Create((a, b) => a.bounds.center[axis].CompareTo(b.bounds.center[axis])));
                 region.left = Build(start, count / 2);
                 region.right = Build(start + count / 2, count - count / 2);

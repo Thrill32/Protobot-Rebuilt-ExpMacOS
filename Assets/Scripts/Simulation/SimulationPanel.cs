@@ -14,7 +14,7 @@ namespace Protobot.Simulation {
         private readonly RectTransform panel, controls, content;
         private readonly Text status, help, clock, playLabel, speedLabel, pawlLabel;
         private readonly Slider timeline, speed;
-        private readonly Button play, reset, commit, ropeRoute, pawl, clutch, clearance;
+        private readonly Button play, reset, commit, ropeRoute, pawl, clutch, clearance, direction;
         private readonly List<(MechanismSimulation.Track track, Text text, RectTransform marker)> rows = new();
         private bool updating;
         private readonly Button jointsButton;
@@ -78,8 +78,9 @@ namespace Protobot.Simulation {
             reset = Button(controls, "Reset", "Reset", 86, 0, 64, tool.ResetMotion);
             commit = Button(controls, "Set Pose", "Set pose", 156, 0, 78, tool.Commit);
             Button(controls, "Revert", "Revert", 240, 0, 68, tool.Cancel);
-            speedLabel = Label(controls, "Speed Label", "1×", 13, new Vector2(322, 0), new Vector2(54, 28), false);
-            speed = Slider(controls, "Speed", new Vector2(380, -9), new Vector2(150, 12), .1f, 4);
+            direction = Button(controls, "Playback Direction", "Forward", 314, 0, 82, tool.TogglePlaybackDirection);
+            speedLabel = Label(controls, "Speed Label", "1×", 13, new Vector2(404, 0), new Vector2(47, 28), false);
+            speed = Slider(controls, "Speed", new Vector2(451, -9), new Vector2(79, 12), .1f, 4);
             speed.onValueChanged.AddListener(value => { if (!updating) tool.SetSpeed(value); });
             Button(controls, "Chain Route", "Chain route…", 550, 0, 156, tool.EditChainRoute);
             clock = Label(controls, "Clock", "", 12, new Vector2(14, -34), new Vector2(-202, 24));
@@ -182,6 +183,8 @@ namespace Protobot.Simulation {
             play.interactable = reset.interactable = model != null && !tool.IsCommitting;
             commit.interactable = tool.CanSetPose;
             playLabel.text = tool.IsPlaying ? "Pause" : "Play";
+            direction.interactable = model != null && !tool.IsCommitting;
+            direction.GetComponentInChildren<Text>().text = tool.ReversePlayback ? "Reverse" : "Forward";
             speedLabel.text = $"{tool.Speed:0.##}×";
             double start = model?.TimelineStart ?? 0;
             double duration = (model?.TimelineEnd ?? 4) - start;

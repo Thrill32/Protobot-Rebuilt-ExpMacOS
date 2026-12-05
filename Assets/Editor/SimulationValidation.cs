@@ -202,6 +202,19 @@ namespace ProtobotEditorTools {
             tool.Activate(); Require(tool.AnimationVisible, "Second 5 did not open the animation controls.");
             tool.TogglePlayback(); Require(tool.IsPlaying, "Play failed");
             tool.TogglePlayback(); Require(!tool.IsPlaying, "Pause failed");
+            var direction = Object.FindObjectsByType<UnityEngine.UI.Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)
+                .Single(button => button.name == "Playback Direction");
+            direction.onClick.Invoke();
+            Require(direction.GetComponentInChildren<UnityEngine.UI.Text>().text == "Reverse", "Direction control did not switch to reverse.");
+            double reversal = tool.Current.Time;
+            tool.TogglePlayback();
+            Invoke(tool, "ReadInput", Mouse.current, Keyboard.current);
+            Require(tool.Current.Time < reversal, "Reverse playback did not move the mechanism backward.");
+            direction.onClick.Invoke();
+            double forward = tool.Current.Time;
+            Invoke(tool, "ReadInput", Mouse.current, Keyboard.current);
+            Require(tool.Current.Time > forward && tool.IsPlaying, "Forward playback did not resume from the current pose.");
+            tool.TogglePlayback();
             tool.SetSpeed(2); Require(tool.Speed == 2, "Speed control failed");
             tool.ResetMotion(); Near(gearA.transform.rotation, initial[gearA.gameObject].rotation, "Reset failed");
             tool.Seek(1); tool.Cancel();

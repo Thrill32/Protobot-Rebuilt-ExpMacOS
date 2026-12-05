@@ -10,10 +10,13 @@ namespace Protobot.Simulation {
         private readonly SimulationTool tool;
         private readonly RectTransform panel, parameters, run;
         private readonly Text feedback, result, assumptions, bodyLabel;
-        private readonly Button play, apply, setPose;
+        private readonly Button play, apply, setPose, cartridge;
         private readonly InputField stall, rpm, drive, defaultMass, gravity, dry, viscous, external, wormFriction;
         private readonly InputField mass, inertiaX, inertiaY, inertiaZ;
         private int bodyIndex;
+        private readonly int[] cartridges = { 100, 200, 600 };
+        private int cartridgeIndex = 1;
+        private MechanismSimulation defaultsFor;
 
         internal DynamicsPanel(SimulationTool tool, RectTransform parent) {
             this.tool = tool;
@@ -22,7 +25,7 @@ namespace Protobot.Simulation {
             stall = Number(parameters, "Stall torque (N·m)", 14, 0, "");
             rpm = Number(parameters, "No-load speed (rpm)", 190, 0, "");
             drive = Number(parameters, "Command (−1 to 1)", 366, 0, "1");
-            defaultMass = Number(parameters, "Assumed mass per part (kg)", 542, 0, "");
+            defaultMass = Number(parameters, "Fallback mass per part (kg)", 542, 0, "");
             gravity = Number(parameters, "Gravity Y (m/s²)", 14, -55, "-9.80665");
             dry = Number(parameters, "Dry friction (N·m)", 190, -55, "0");
             viscous = Number(parameters, "Viscous friction (N·m·s/rad)", 366, -55, "0");
@@ -34,6 +37,7 @@ namespace Protobot.Simulation {
             inertiaX = Number(parameters, "Inertia X (kg·m²)", 190, -168, "");
             inertiaY = Number(parameters, "Inertia Y (kg·m²)", 366, -168, "");
             inertiaZ = Number(parameters, "Inertia Z (kg·m²)", 542, -168, "");
+            cartridge = Button(parameters, "VEX Motor Cartridge", "", 166, -226, 212, CycleCartridge);
             apply = Button(parameters, "Set Part Mass", "Set part mass", 14, -226, 144, ApplyMass);
             Button(parameters, "Start Dynamics", "Start dynamics", 548, -226, 152, Start);
             feedback = Label(parameters, "Missing Inputs", "", 13, new Vector2(14, -263), new Vector2(686, 46), false);
@@ -56,9 +60,17 @@ namespace Protobot.Simulation {
 
         internal void Open(bool show) {
             panel.gameObject.SetActive(show);
-            if (!show) return;
+            if (!show) { if (tool.Current == null) defaultsFor = null; return; }
             bodyIndex = 0;
-            feedback.text = "Motor inputs and body properties are required. Use zero motor torque to test backdrive.";
+            if (tool.Current != defaultsFor) {
+                defaultsFor = tool.Current;
+                cartridgeIndex = 1;
+                drive.SetTextWithoutNotify("1");
+                stall.SetTextWithoutNotify("");
+                rpm.SetTextWithoutNotify("");
+                LoadMotor();
+            }
+            ReadBody();
             Refresh();
         }
 
@@ -69,7 +81,8 @@ namespace Protobot.Simulation {
             var model = tool.Current;
             parameters.gameObject.SetActive(!Running);
             run.gameObject.SetActive(Running);
-            bodyLabel.text = CurrentBody == null ? "No parts in this preview" : $"Mass and inertia for {MechanismSimulation.PartLabel(CurrentBody)}";
+            cartridge.gameObject.SetActive(model.HasDynamicsCartridge);
+            cartridge.GetComponentInChildren<Text>().text = $"VEX cartridge · {cartridges[cartridgeIndex]} rpm";
             apply.interactable = CurrentBody != null;
             setPose.interactable = tool.CanSetPose;
             play.GetComponentInChildren<Text>().text = tool.IsPlaying ? "Pause" : "Play";
@@ -83,17 +96,61 @@ namespace Protobot.Simulation {
             var count = tool.Current?.tracks.Count ?? 0;
             if (count == 0) return;
             bodyIndex = (bodyIndex + 1) % count;
-            foreach (var field in new[] { mass, inertiaX, inertiaY, inertiaZ }) field.SetTextWithoutNotify("");
+            ReadBody();
             Refresh();
         }
 
+        private void LoadMotor() {
+            if (tool.Current == null || !tool.Current.TryDynamicsMotor(cartridges[cartridgeIndex], out double speed,
+                out double torque, out double sign)) return;
+            Put(stall, torque);
+            Put(rpm, speed);
+            Put(drive, sign);
+        }
+
+        private void CycleCartridge() {
+            int index = (cartridgeIndex + 1) % cartridges.Length;
+            var previousCommand = drive.text;
+            cartridgeIndex = index;
+            LoadMotor();
+            drive.SetTextWithoutNotify(previousCommand);
+            ReadBody();
+            Refresh();
+        }
+
+        private void ReadBody() {
+            var body = CurrentBody;
+            bodyLabel.text = body == null ? "No parts in this preview" : $"Mass and inertia for {MechanismSimulation.PartLabel(body)}";
+            if (tool.Current != null && tool.Current.TryDynamicsBody(body, 0, out var data, out string source)) {
+                Put(mass, data.MassKg);
+                Put(inertiaX, data.PrincipalInertia.x);
+                Put(inertiaY, data.PrincipalInertia.y);
+                Put(inertiaZ, data.PrincipalInertia.z);
+                feedback.text = source == "Manual override" ? source : source + " · box inertia estimate";
+            }
+            else {
+                foreach (var field in new[] { mass, inertiaX, inertiaY, inertiaZ }) field.SetTextWithoutNotify("");
+                feedback.text = "Enter mass and inertia for this part or supply a fallback mass.";
+            }
+            if (string.IsNullOrWhiteSpace(stall.text)) feedback.text += " Enter a motor curve, or zero torque and rpm for an unpowered input.";
+            else if (tool.Current?.HasDynamicsCartridge == true && cartridges[cartridgeIndex] != 100)
+                feedback.text += " Cartridge torque scaled from the VEX 100 rpm specification.";
+        }
+
+        private static void Put(InputField field, double value) =>
+            field.SetTextWithoutNotify(value.ToString("G7", CultureInfo.InvariantCulture));
+
         private void ApplyMass() {
-            if (!Read(mass, out double kg) || !Read(inertiaX, out double x) || !Read(inertiaY, out double y) || !Read(inertiaZ, out double z) ||
-                !tool.Current.SetBodyDynamics(CurrentBody, new DynamicsBodyProperties(kg, Vector3.zero, new Vector3((float)x, (float)y, (float)z)))) {
+            if (!Read(mass, out double kg) || !Read(inertiaX, out double x) || !Read(inertiaY, out double y) || !Read(inertiaZ, out double z)) {
                 feedback.text = "Enter a positive mass and three positive principal inertias.";
                 return;
             }
-            feedback.text = "Part properties saved for this preview. The part origin is its assumed center of mass.";
+            var center = tool.Current.TryDynamicsBody(CurrentBody, 0, out var estimate, out _) ? estimate.CenterOfMassInches : Vector3.zero;
+            if (!tool.Current.SetBodyDynamics(CurrentBody, new DynamicsBodyProperties(kg, center, new Vector3((float)x, (float)y, (float)z)))) {
+                feedback.text = "Enter a positive mass and three positive principal inertias.";
+                return;
+            }
+            feedback.text = "Manual override saved for this preview.";
         }
 
         private void Start() {

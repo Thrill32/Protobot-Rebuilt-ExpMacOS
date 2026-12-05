@@ -32,6 +32,7 @@ namespace Protobot.Simulation {
         private SimulationPanel panel;
         public ChainRoutingPanel RouteEditor { get; private set; }
         private bool active, animation, playing;
+        internal bool ReversePlayback { get; private set; }
         private int beganFrame;
         private Vector2 lastPointer;
         private float speed = 1;
@@ -236,6 +237,12 @@ namespace Protobot.Simulation {
             animation = true;
             playing = !playing;
             panel.Refresh();
+        }
+
+        public void TogglePlaybackDirection() {
+            if (simulation == null || simulation.IsDynamics || IsTypingRotation || committing) return;
+            ReversePlayback = !ReversePlayback;
+            panel?.Refresh();
         }
 
         public void SetSpeed(float value) { if (IsTypingRotation || committing) return; speed = Mathf.Clamp(value, .1f, 4); panel?.Refresh(); }
@@ -499,11 +506,12 @@ namespace Protobot.Simulation {
                 }
                 return;
             }
-            if (playing && simulation != null) playing = simulation.Advance(UnityEngine.Time.unscaledDeltaTime * speed);
+            if (playing && simulation != null) playing = simulation.Advance(UnityEngine.Time.unscaledDeltaTime * speed, ReversePlayback);
             bool overUI = OverPanel || MouseInput.overUI;
             if (simulation != null && !animation && Time.frameCount != beganFrame) {
                 if (!OverPanel) {
-                    simulation.Evaluate(simulation.Time + (pointer.x - lastPointer.x) / 90.0);
+                    if (pointer.x != lastPointer.x)
+                        simulation.Evaluate(simulation.Time + (pointer.x - lastPointer.x) / 90.0);
                     var viewport = refCamera.pixelRect;
                     viewport = Rect.MinMaxRect(Mathf.Max(0, viewport.xMin), Mathf.Max(0, viewport.yMin),
                         Mathf.Min(Screen.width, viewport.xMax), Mathf.Min(Screen.height, viewport.yMax));

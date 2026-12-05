@@ -49,6 +49,8 @@ namespace ProtobotEditorTools {
                 Sweep(false);
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
                 Sweep(true);
+                SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
+                ClearanceBroadPhase();
                 Debug.Log("Changing-contact smoke passed: keyed slide and torque, rack departure and reverse re-engagement, clutch phase and release, travel stop, swept body interference, accepted save, cancel and single-edit undo/redo.");
                 EditorApplication.Exit(0);
             }
@@ -183,6 +185,39 @@ namespace ProtobotEditorTools {
             Require(!model.HasConflict, model.ConflictStatus);
             Near(carriage.transform.position, Vector3.left * .5f, "reverse away from the obstacle");
             model.Restore();
+        }
+
+        private static void ClearanceBroadPhase() {
+            var carriage = ClearanceBody("Moving carriage", Vector3.zero);
+            for (int i = 1; i < 160; i++) {
+                var follower = ClearanceBody("Carried shape", Vector3.up * (i * .75f));
+                follower.transform.SetParent(carriage.transform, true);
+            }
+            for (int i = 0; i < 800; i++)
+                ClearanceBody("Distant shape", new Vector3(40 + i % 20, i / 20, i % 4));
+            var frame = new Pose(Vector3.zero, Quaternion.Euler(0, 90, 0));
+            Require(MechanismJoints.Add(MechanismJointData.At(MechanismJointKind.Slider, null,
+                carriage.GetComponent<SavedObject>(), frame)), "Could not configure a broad-phase fixture.");
+            var model = MechanismSimulation.Create(carriage);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            model.SetInterferenceCheck(true);
+            double setup = watch.Elapsed.TotalMilliseconds;
+            watch.Restart();
+            for (int i = 1; i <= 20; i++) {
+                model.Evaluate(.04 * i);
+                Require(!model.HasConflict, model.ConflictStatus);
+            }
+            Near(carriage.transform.position, Vector3.right * .8f, "broad-phase clear motion");
+            Debug.Log($"Interference broad phase: 160 moving and 800 stationary colliders, setup {setup:F2} ms, 20 scrub requests {watch.Elapsed.TotalMilliseconds:F2} ms.");
+            model.Restore();
+        }
+
+        private static GameObject ClearanceBody(string name, Vector3 position) {
+            var body = new GameObject(name);
+            body.AddComponent<SavedObject>().id = "CCHL-1x2-5";
+            body.transform.position = position;
+            body.AddComponent<BoxCollider>().size = Vector3.one * .25f;
+            return body;
         }
 
         private static void ProxyBox(GameObject body, bool mesh) {

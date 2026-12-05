@@ -71,6 +71,11 @@ namespace ProtobotEditorTools {
             Require(sideShafts.Length == 3 && channels.Length == 2, "Drivechain fixture has changed.");
             tool.Activate();
             Require(tool.Begin(driver), "Tool 5 could not select the Drivechain6 driver.");
+            var moving = tool.Current.tracks.Where(track => track.rotates).ToArray();
+            var missingMass = moving.Where(track => !tool.Current.TryDynamicsBody(track.body, 0, out _, out _)).ToArray();
+            Debug.Log($"Drivechain6 dynamics defaults: {moving.Length - missingMass.Length}/{moving.Length} moving parts. " +
+                $"Unmatched catalog IDs: {string.Join(", ", missingMass.Select(track => Id(track.body)).Distinct())}.");
+            Require(missingMass.Length < moving.Length / 2, "Most moving Drivechain6 parts should have a dynamics default.");
 
             foreach (float angle in new[] { 45, -75, 180, 410 }) {
                 tool.Seek(angle / 90.0);

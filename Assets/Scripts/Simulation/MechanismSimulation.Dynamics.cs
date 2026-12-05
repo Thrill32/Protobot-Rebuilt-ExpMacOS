@@ -5,7 +5,6 @@ using UnityEngine;
 
 namespace Protobot.Simulation {
     public sealed partial class MechanismSimulation {
-        private const double MetersPerInch = .0254;
         private const double PoseProbe = .0015;
         private const double MinimumInertia = 1e-10;
         private sealed class MassSample {
@@ -33,6 +32,47 @@ namespace Protobot.Simulation {
             return true;
         }
 
+        private string dynamicsMotorId;
+        private double dynamicsMotorSign = 1;
+        private readonly Dictionary<GameObject, (DynamicsBodyProperties properties, string source)> catalogDynamics = new();
+
+        public bool HasDynamicsCartridge => dynamicsMotorId is "MOTR" or "MOTR-11W";
+
+        public bool TryDynamicsMotor(int cartridgeRpm, out double rpm, out double torque, out double sign) {
+            sign = dynamicsMotorSign;
+            return VexDynamicsDefaults.TryMotor(dynamicsMotorId, cartridgeRpm, out rpm, out torque);
+        }
+
+        private void FindDynamicsMotor(Port source) {
+            if (source.motor != null) {
+                dynamicsMotorId = source.body.GetComponent<SavedObject>().id;
+                return;
+            }
+            var motors = transmissions.SelectMany(edge => new[] { edge.from, edge.to })
+                .Where(port => port.motor != null && CanDrive(port) && Math.Abs(Math.Abs(port.node.ratio) - 1) < .0001 &&
+                    SameAxis(source.center, source.axis, port.center, port.axis)).Distinct().ToArray();
+            if (motors.Length != 1) return;
+            var motor = motors[0];
+            dynamicsMotorId = motor.body.GetComponent<SavedObject>().id;
+            dynamicsMotorSign = Math.Sign(motor.node.ratio * Vector3.Dot(motor.axis, motor.node.axis));
+        }
+
+        public bool TryDynamicsBody(GameObject body, double fallbackMass, out DynamicsBodyProperties data, out string source) {
+            if (body != null && bodyDynamics.TryGetValue(body, out data)) {
+                source = "Manual override";
+                return true;
+            }
+            if (body != null && !catalogDynamics.TryGetValue(body, out _)) {
+                VexDynamicsDefaults.TryBody(body, 0, out var catalog, out string catalogSource);
+                catalogDynamics.Add(body, (catalog, catalogSource));
+            }
+            if (body != null && catalogDynamics.TryGetValue(body, out var estimate) && estimate.source != null) {
+                (data, source) = estimate;
+                return true;
+            }
+            return VexDynamicsDefaults.TryBody(body, fallbackMass, out data, out source);
+        }
+
         public bool BeginDynamics(DynamicsSettings settings, bool checkContacts = true) {
             if (!DriverRotates || !HasMotion || !settings.Valid || HasConflict) {
                 DynamicsStatus = HasConflict ? ConflictStatus : "Choose a rotary driver and enter valid dynamics inputs.";
@@ -44,20 +84,17 @@ namespace Protobot.Simulation {
             }
 
             var masses = new List<MassSample>();
-            int assumed = 0, missing = 0;
+            int estimated = 0, fallback = 0, missing = 0;
             foreach (var track in tracks.Where(track => track.rotates)) {
-                if (bodyDynamics.TryGetValue(track.body, out var properties)) {
-                    masses.Add(new MassSample {
-                        track = track, mass = properties.MassKg, center = properties.CenterOfMassInches, inertia = properties.PrincipalInertia
-                    });
-                    continue;
-                }
-                if (settings.BodyMassKg <= 0 || !TryEstimateMass(track.body, settings.BodyMassKg, out var center, out var inertia)) {
+                if (!TryDynamicsBody(track.body, settings.BodyMassKg, out var data, out string source)) {
                     missing++;
                     continue;
                 }
-                masses.Add(new MassSample { track = track, mass = settings.BodyMassKg, center = center, inertia = inertia });
-                assumed++;
+                masses.Add(new MassSample {
+                    track = track, mass = data.MassKg, center = data.CenterOfMassInches, inertia = data.PrincipalInertia
+                });
+                if (source == "Assumed mass") fallback++;
+                if (source != "Manual override") estimated++;
             }
             if (missing != 0 || masses.Count == 0) {
                 DynamicsStatus = $"Supply mass and inertia for {Math.Max(1, missing)} {(missing == 1 ? "part" : "parts")}, or enter an assumed mass per part.";
@@ -67,9 +104,10 @@ namespace Protobot.Simulation {
             massSamples = masses.ToArray();
             dynamicSettings = settings;
             (wormThreshold, inputOnWorm) = WormBackdriveThreshold();
-            DynamicsAssumptions = (assumed == 0 ? "Using supplied masses and inertias." :
-                $"Uniform mass and box inertia assumed for {assumed} of {massSamples.Length} parts.") +
-                " Motor curve uses stall torque and no-load speed. Contact is inelastic." +
+            DynamicsAssumptions = (estimated == 0 ? "Using supplied masses and inertias." :
+                $"Box inertia estimated for {estimated} of {massSamples.Length} parts." +
+                (fallback > 0 ? $" Fallback mass used for {fallback}." : "")) +
+                " Linear motor curve and inelastic contact." +
                 (wormThreshold > 0 ? " Worm self-lock uses the lead and friction angles." : "");
             priorInterference = ChecksInterference;
             if (checkContacts && !ChecksInterference) SetInterferenceCheck(true);
@@ -178,7 +216,7 @@ namespace Protobot.Simulation {
             double inertia = 0, gravity = 0;
             for (int i = 0; i < massSamples.Length; i++) {
                 var part = massSamples[i];
-                var linear = (Point(after[i], part.center) - Point(before[i], part.center)) * (float)(MetersPerInch / difference);
+                var linear = (Point(after[i], part.center) - Point(before[i], part.center)) * (float)(VexDynamicsDefaults.MetersPerInch / difference);
                 var turn = Quaternion.Inverse(before[i].rotation) * after[i].rotation;
                 float sign = turn.w < 0 ? -2 : 2;
                 var angular = new Vector3(turn.x, turn.y, turn.z) * (float)(sign / difference);
@@ -186,26 +224,6 @@ namespace Protobot.Simulation {
                 gravity += part.mass * Vector3.Dot(dynamicSettings.Gravity, linear);
             }
             return (inertia, gravity);
-        }
-
-        private static bool TryEstimateMass(GameObject body, double mass, out Vector3 center, out Vector3 inertia) {
-            center = inertia = Vector3.zero;
-            var meshFilters = body.GetComponentsInChildren<MeshFilter>().Where(filter => filter.sharedMesh != null &&
-                filter.GetComponentInParent<SavedObject>()?.gameObject == body && filter.gameObject.layer != HoleCollider.HOLE_COLLISIONS_LAYER).ToArray();
-            var transform = body.transform;
-            var inverse = Matrix4x4.TRS(transform.position, transform.rotation, Vector3.one).inverse;
-            Bounds? box = null;
-            foreach (var filter in meshFilters) {
-                var bounds = SimulationInterference.TransformBounds(inverse * filter.transform.localToWorldMatrix, filter.sharedMesh.bounds);
-                if (box is not Bounds combined) box = bounds;
-                else { combined.Encapsulate(bounds); box = combined; }
-            }
-            if (box is not Bounds local || local.size.sqrMagnitude < 1e-7f) return false;
-            center = local.center;
-            var meters = local.size * (float)MetersPerInch;
-            var square = Vector3.Scale(meters, meters);
-            inertia = (float)(mass / 12) * new Vector3(square.y + square.z, square.x + square.z, square.x + square.y);
-            return true;
         }
 
         private (double threshold, bool directDrive) WormBackdriveThreshold() {

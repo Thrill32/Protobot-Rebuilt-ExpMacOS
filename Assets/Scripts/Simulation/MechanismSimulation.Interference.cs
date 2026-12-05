@@ -20,7 +20,6 @@ namespace Protobot.Simulation {
             Physics.SyncTransforms();
             var moving = tracks.Where(track => track.rotates).ToDictionary(track => track.body);
             tracksByBody = moving;
-            var surface = new Dictionary<Mesh, SimulationInterference.MeshSurface>();
             var shapes = new List<SimulationInterference.Shape>();
             foreach (var (body, node) in interferenceBodies) {
                 if (body == null) continue;
@@ -32,18 +31,14 @@ namespace Protobot.Simulation {
                 foreach (var collider in body.GetComponentsInChildren<Collider>()) {
                     if (!collider.enabled || collider.isTrigger || collider.gameObject.layer == HoleCollider.HOLE_COLLISIONS_LAYER ||
                         collider.GetComponentInParent<SavedObject>()?.gameObject != body) continue;
-                    SimulationInterference.MeshSurface mesh = null;
-                    if (collider is MeshCollider { convex: false, sharedMesh: { isReadable: true } geometry }) {
-                        if (!surface.TryGetValue(geometry, out mesh)) {
-                            mesh = new SimulationInterference.MeshSurface(geometry);
-                            surface.Add(geometry, mesh);
-                        }
-                    }
+                    var mesh = collider is MeshCollider { convex: false, sharedMesh: { isReadable: true } geometry } ? geometry : null;
+                    var meshToWorld = toBaseline * collider.transform.localToWorldMatrix;
                     shapes.Add(new SimulationInterference.Shape {
                         body = body, node = node.index, moves = moves, collider = collider,
                         start = Compose(restore, new Pose(collider.transform.position, collider.transform.rotation)),
-                        bounds = SimulationInterference.TransformBounds(toBaseline, collider.bounds),
-                        surface = mesh, meshToWorld = toBaseline * collider.transform.localToWorldMatrix
+                        bounds = mesh == null ? SimulationInterference.TransformBounds(toBaseline, collider.bounds) :
+                            SimulationInterference.TransformBounds(meshToWorld, mesh.bounds),
+                        geometry = mesh, meshToWorld = meshToWorld
                     });
                 }
             }
@@ -62,11 +57,12 @@ namespace Protobot.Simulation {
                 return false;
             }
             int slices = Math.Max(1, (int)Math.Ceiling(subdivisions));
+            double sweepPosition = Time;
+            Pose Motion(GameObject body) => tracksByBody.TryGetValue(body, out var track) ? Displacement(track, sweepPosition) : Identity;
             for (int i = 1; i <= slices; i++) {
-                double position = Time + (target - Time) * (i / (double)slices);
-                if (!EvaluateContacts(position)) return false;
-                if (interference.Check(body => tracksByBody.TryGetValue(body, out var track) ? Displacement(track, position) : Identity,
-                    out string conflict)) continue;
+                sweepPosition = Time + (target - Time) * (i / (double)slices);
+                if (!EvaluateContacts(sweepPosition)) return false;
+                if (interference.Check(Motion, out string conflict)) continue;
                 ConflictStatus = conflict;
                 return false;
             }

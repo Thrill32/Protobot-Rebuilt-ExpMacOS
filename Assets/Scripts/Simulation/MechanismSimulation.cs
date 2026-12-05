@@ -269,6 +269,7 @@ namespace Protobot.Simulation {
             }
             result.ResolveFrames(allNodes);
             if (!result.ResolveTransmission(links, source)) return result;
+            result.FindDynamicsMotor(source);
             foreach (var node in nodes.Values.Where(n => n.moving)) foreach (var body in node.bodies) {
                 var saved = body.GetComponent<SavedObject>();
                 result.tracks.Add(new Track { body = body, center = node.center, axis = node.axis, linear = node.linear,
@@ -359,9 +360,10 @@ namespace Protobot.Simulation {
             Evaluate(Time);
         }
 
-        public bool Advance(double seconds) {
+        public bool Advance(double seconds, bool reversePlayback = false) {
             bool reverse = winch?.PayoutSpeed > 0 || routedWinches.Count > 0 && routedWinches[0].solver.PayoutFromDrum(
                 routedWinches[0].drum.node.ratio * Vector3.Dot(routedWinches[0].drum.axis, routedWinches[0].drum.node.axis)) > 0;
+            reverse ^= reversePlayback;
             double previous = Time;
             Evaluate(Time + (reverse ? -seconds : seconds));
             return !HasConflict && Time != previous && (winch == null || (reverse ? Time > winch.MinTime : Time < winch.MaxTime));
