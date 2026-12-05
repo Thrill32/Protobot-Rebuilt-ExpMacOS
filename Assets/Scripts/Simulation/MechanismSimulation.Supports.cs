@@ -123,17 +123,17 @@ namespace Protobot.Simulation {
             // Start at the driven joints and walk out through physical supports. Coaxial
             // motion of a journal leaves its line unchanged and supplies no spin.
             var order = new List<Node>(nodes.Length);
-            foreach (var node in nodes) node.moving = node.assigned;
+            foreach (var node in nodes) node.moving = node.assigned || node.authored;
             bool changed;
             do {
                 changed = false;
                 foreach (var node in nodes) {
-                    if (node.carrier != null) continue;
+                    if (node.carrier != null || node.authored || node.grounded) continue;
                     foreach (var journal in node.journals) {
                         var support = journal.support;
                         if (!support.moving) continue;
                         var carrier = support;
-                        if (!journal.fixedToFrame && (!support.assigned || (support.linear
+                        if (!journal.fixedToFrame && !support.authored && (!support.assigned || (support.linear
                                 ? Mathf.Abs(Vector3.Dot(journal.axis, support.axis)) > .9999f
                                 : SameAxis(journal.center, journal.axis, support.center, support.axis)))) carrier = support.carrier;
                         if (!node.moving && (carrier != null || support.linear || support.journals.Count != 0)) {
@@ -243,11 +243,20 @@ namespace Protobot.Simulation {
 
         private bool EvaluateFrames(double seconds) {
             ConflictStatus = null;
+            if (!EvaluateLinkage(seconds)) return false;
             foreach (var node in frameOrder) {
                 // The baseline world-space local motion is applied first. The
                 // carrier then transports both the pivot and the rotated body.
                 var frame = node.carrier == null ? Identity : motions[node.carrier.index];
                 frames[node.index] = frame;
+                if (node.authored) {
+                    motions[node.index] = linkage.Motion(node.index);
+                    continue;
+                }
+                if (node.grounded && Math.Abs(seconds * node.ratio) > 1e-8) {
+                    ConflictStatus = PartLabel(node.bodies[0]) + " is fixed to the world and cannot be driven.";
+                    return false;
+                }
                 motions[node.index] = node.assigned
                     ? Compose(frame, LocalMotion(node.center, node.axis, node.linear, seconds * 90 * node.ratio))
                     : frame;
@@ -259,6 +268,7 @@ namespace Protobot.Simulation {
                 var motion = motions[node.index];
                 float slide = Mathf.Clamp(0, min, Mathf.Max(min, max));
                 if (Mathf.Abs(slide) <= Shaft.SeatTolerance) continue;
+                if (node.authored || node.grounded) return JointConflict(node, node.journals[0].owner, "axial stops disagree with the explicit joint");
                 var shift = axis * slide;
                 motion.position += shift;
                 motions[node.index] = motion;

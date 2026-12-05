@@ -180,11 +180,13 @@ namespace Protobot.Simulation {
             panel?.Refresh();
         }
 
-        public bool Begin(GameObject driver) {
+        public bool Begin(GameObject driver) => Begin(driver, null);
+
+        internal bool Begin(GameObject driver, string jointId) {
             if (committing || !CollaborationSession.CanPreview || CollaborationSession.HasReservation) return false;
             if (!MechanismSimulation.IsDriver(driver)) return false;
             RestorePreview();
-            var candidate = MechanismSimulation.Create(driver);
+            var candidate = MechanismSimulation.Create(driver, jointId);
             if (candidate == null) return false;
             if (candidate.HasConflict) { status = candidate.ConflictStatus; panel?.Refresh(); return false; }
             if (!candidate.HasMotion) {
@@ -207,8 +209,18 @@ namespace Protobot.Simulation {
             return true;
         }
 
+        internal void ToggleJoints() {
+            if (!active || IsTypingRotation || committing || !CollaborationSession.CanPreview) return;
+            var selected = RouteSelection().Select(body => body.GetComponent<SavedObject>()).FirstOrDefault();
+            bool open = !panel.Joints.Visible;
+            RestorePreview();
+            panel.Joints.SetVisible(open, selected);
+            consumedFrame = Time.frameCount;
+            panel.Refresh();
+        }
+
         public void ToggleAnimation() {
-            if (!active || IsTypingRotation || committing) return;
+            if (!active || panel.Joints.Visible || IsTypingRotation || committing) return;
             animation = !animation;
             playing = false;
             lastPointer = Mouse.current != null ? Mouse.current.position.ReadValue() : default;
@@ -350,6 +362,12 @@ namespace Protobot.Simulation {
 
         private void ReadInput(Mouse mouse, Keyboard keyboard) {
             if (committing || CollaborationSession.BlocksUIInput || !CollaborationSession.CanPreview) return;
+            if (panel.Joints.Visible) {
+                if (keyboard?.escapeKey.wasPressedThisFrame == true) ToggleJoints();
+                else if (mouse.leftButton.wasPressedThisFrame && !OverPanel && !MouseInput.overUI &&
+                    !InputEvent.IsNoclipMovementCaptured && consumedFrame != Time.frameCount) panel.Joints.Pick(mouseCast.hit);
+                return;
+            }
             if (keyboard != null && keyboard.escapeKey.wasPressedThisFrame) {
                 if (!EscapeDeselect.TryHandleEscape()) Cancel();
                 return;

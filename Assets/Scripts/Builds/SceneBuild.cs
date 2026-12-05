@@ -30,6 +30,7 @@ namespace Protobot.Builds {
         public static void GenerateBuild(BuildData buildData, bool validateRoutes = true) {
             ValidateCustomModels(buildData);
             BuildTransfer.ValidateRopes(buildData);
+            MechanismJointData.Validate(buildData);
             if (validateRoutes) BuildTransfer.ValidateExplicitChainGeometry(buildData);
             RequireBuildAppearanceCapacity(buildData);
             CollaborationSession.LeaveForFileOpen();
@@ -81,6 +82,7 @@ namespace Protobot.Builds {
             
             foreach (var chain in buildData.chains ?? Array.Empty<ChainData>()) Protobot.Simulation.ChainLoop.FromData(chain);
             foreach (var rope in buildData.ropes ?? Array.Empty<RopeRouteData>()) Protobot.Simulation.RopeRoute.FromData(rope);
+            Protobot.Simulation.MechanismJoints.Load(buildData.joints);
             OnGenerateBuild?.Invoke(buildData);
 
             if (AppPlatform.OnMac)
@@ -218,6 +220,7 @@ namespace Protobot.Builds {
                 parts = newParts,
                 chains = Protobot.Simulation.ChainLoop.SaveAll().Where(chain => chain.members.All(ids.Contains)).ToArray(),
                 ropes = Protobot.Simulation.RopeRoute.Capture(ids),
+                joints = objects == null ? Protobot.Simulation.MechanismJoints.Capture(ids) : null,
             };
         }
     }

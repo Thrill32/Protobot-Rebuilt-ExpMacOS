@@ -57,6 +57,7 @@ namespace Protobot.Builds {
             if (appearance != (SceneBuild.AppearanceCost(build) > 0))
                 throw new InvalidDataException("The clipboard selection has an invalid appearance format.");
             ValidateRopes(build);
+            MechanismJointData.Validate(build);
             return build;
         }
 
@@ -75,6 +76,7 @@ namespace Protobot.Builds {
             CustomModel.RequireAppearanceCapacity(SceneBuild.AppearanceCost(build));
             ValidateExplicitChainMetadata(build);
             ValidateRopes(build);
+            MechanismJointData.Validate(build);
             if (build.placementAnchor != null) {
                 var a = build.placementAnchor;
                 if (new[] { a.x, a.y, a.z, a.qx, a.qy, a.qz, a.qw }.Any(v => float.IsNaN(v) || float.IsInfinity(v)) ||

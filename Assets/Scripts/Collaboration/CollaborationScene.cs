@@ -161,6 +161,7 @@ namespace Protobot {
             local.chains = routes.Where(c => c.rope == null).Select(c => new ChainData { id = c.id, members = c.members.ToArray(),
                 routeVersion = c.routeVersion, wraps = c.wraps?.ToArray() }).ToArray();
             local.ropes = routes.Where(c => c.rope != null).Select(ToRope).ToArray();
+            local.joints = Simulation.MechanismJoints.Capture(document.parts.Select(part => part.id).ToHashSet(StringComparer.Ordinal));
             return local;
         }
         internal static ChainRecord CaptureRope(RopeRouteData route, long version = 0) => new ChainRecord {

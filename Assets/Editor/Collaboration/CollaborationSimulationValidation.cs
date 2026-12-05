@@ -34,6 +34,10 @@ namespace ProtobotEditorTools {
             SessionState.SetBool(Key + ".MovingSupports", true);
             Smoke();
         }
+        public static void LinkageSmoke() {
+            SessionState.SetBool(Key + ".Linkage", true);
+            Smoke();
+        }
         [InitializeOnLoadMethod]
         private static void Resume() { if (SessionState.GetBool(Key, false)) { frames = 0; EditorApplication.update += Tick; } }
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -51,7 +55,9 @@ namespace ProtobotEditorTools {
             try {
                 bool movingSupports = SessionState.GetBool(Key + ".MovingSupports", false);
                 SessionState.SetBool(Key + ".MovingSupports", false);
-                if (movingSupports) await CheckMovingSupports();
+                bool linkage = SessionState.GetBool(Key + ".Linkage", false);
+                SessionState.SetBool(Key + ".Linkage", false);
+                if (movingSupports || linkage) await CheckPrivatePose(linkage);
                 else {
                     await Check();
                     Debug.Log("Collaboration simulation validation passed: shared chain add/remove/history, atomic Alt/paste/import chain copies, rigid-set Move, private mouse/timeline/playback, no preview ghosts or reservations, accepted file saves, mouse and Set pose commits, compound personal undo/redo, remote edit invalidation, stale graph rejection, contention and disconnect recovery.");
@@ -60,9 +66,16 @@ namespace ProtobotEditorTools {
             }
             catch (Exception error) { Debug.LogException(error); EditorApplication.Exit(1); }
         }
-        private static async Task CheckMovingSupports() {
+        private static async Task CheckPrivatePose(bool linkage) {
             GameObject.Find("Splash Screen")?.SetActive(false);
-            var driver = MovingSupportValidation.OpenDrivechain();
+            GameObject driver;
+            SavedObject frame = null;
+            if (linkage) {
+                SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
+                frame = PartsManager.GeneratePart("CCHL-1x2-5", Vector3.zero, Quaternion.identity).GetComponent<SavedObject>();
+                driver = PartsManager.GeneratePart("CCHL-1x2-5", Vector3.right, Quaternion.identity);
+            }
+            else driver = MovingSupportValidation.OpenDrivechain();
             string driverId = driver.GetComponent<SavedObject>().ConnectionId;
             var session = Object.FindFirstObjectByType<CollaborationSession>();
             var catalog = CollaborationScene.Catalog;
@@ -72,7 +85,7 @@ namespace ProtobotEditorTools {
             Require(client?.IsConnected == true, "Could not host the moving supports fixture with the selected catalog.");
             string endpoint = Get<string>(session, "endpoint");
             using var peer = new CollaborationClient(endpoint, "team", catalog, CollaborationTransport.LongPolling);
-            await peer.JoinAsync("Moving supports observer");
+            await peer.JoinAsync("Simulation observer");
             var baseline = WireJson.Clone(peer.Snapshot);
             Require(baseline.catalogHash == catalog.hash && client.Snapshot.catalogHash == catalog.hash, "Room and clients have different catalogs.");
 
@@ -92,15 +105,22 @@ namespace ProtobotEditorTools {
             };
             var tool = Object.FindFirstObjectByType<SimulationTool>();
             var parts = PartsManager.FindLoadedObjects().ToDictionary(body => body.GetComponent<SavedObject>().ConnectionId);
-            var carried = baseline.parts.Where(part => part.catalogId.StartsWith("SHFT-Normal-", StringComparison.Ordinal) &&
+            var carried = linkage ? baseline.parts.Where(part => part.id == driverId).ToArray() : baseline.parts.Where(part => part.catalogId.StartsWith("SHFT-Normal-", StringComparison.Ordinal) &&
                 part.position[0] > 4.9 && Math.Abs(part.position[1] - 11.767) < .01).ToArray();
-            Require(carried.Length == 3, "The helper did not materialize the three supported shafts.");
+            Require(carried.Length == (linkage ? 1 : 3), "The helper did not materialize the expected moving parts.");
             var manager = Object.FindFirstObjectByType<BuildsManager>();
             string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".pbb");
             var owned = Get<CollaborationHost>(session, "host");
             try {
+                if (linkage) {
+                    var pivot = new Pose(Vector3.zero, Quaternion.identity);
+                    Require(MechanismJoints.Add(MechanismJointData.At(MechanismJointKind.Fixed, null, frame, pivot)),
+                        "Could not ground the private linkage.");
+                    Require(MechanismJoints.Add(MechanismJointData.At(MechanismJointKind.Hinge, frame,
+                        parts[driverId].GetComponent<SavedObject>(), pivot)), "Could not author a private joint.");
+                }
                 tool.Activate();
-                Require(tool.Begin(parts[driverId]), "Could not start the shared moving supports preview.");
+                Require(tool.Begin(parts[driverId]), "Could not start the shared simulation preview.");
                 foreach (double seconds in new[] { .5, -.75, 1.25 }) {
                     tool.Seek(seconds);
                     Require(!tool.Current.HasConflict && carried.All(part =>
@@ -109,7 +129,9 @@ namespace ProtobotEditorTools {
                 }
                 manager.buildPath = path;
                 Require(await (Task<bool>)Invoke(manager, "SaveAsync", false), "Could not save during the private preview.");
-                var saved = BuildsManager.ParsePath(path).parts.ToDictionary(part => part.connectionId);
+                var snapshot = BuildsManager.ParsePath(path);
+                if (linkage) Require(snapshot.joints?.Length == 2, "Local room save dropped the private joint definitions.");
+                var saved = snapshot.parts.ToDictionary(part => part.connectionId);
                 Require(carried.All(part => Vector3.Distance(saved[part.id].GetPos(), Position(part)) < .001f),
                     "A private support pose leaked into the save.");
                 await Task.Delay(250);
@@ -135,7 +157,7 @@ namespace ProtobotEditorTools {
                             Quaternion.Angle(Rotation(pose), Rotation(remote[pose.id])) < .08f,
                             "The peer received the wrong supported shaft pose.");
                 }
-                Debug.Log($"Moving-support collaboration passed with room catalog {catalog.hash}; bundled catalog {bundled.hash}. Two clients joined. Private scrub/save, Set Pose, Undo and Redo passed.");
+                Debug.Log($"{(linkage ? "Linkage" : "Moving-support")} collaboration passed with room catalog {catalog.hash}; bundled catalog {bundled.hash}. Two clients joined. Private scrub/save, Set Pose, Undo and Redo passed.");
             }
             finally {
                 await peer.LeaveAsync();

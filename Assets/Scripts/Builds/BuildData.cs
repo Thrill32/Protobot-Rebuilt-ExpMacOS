@@ -15,6 +15,7 @@ namespace Protobot.Builds {
         [System.Runtime.Serialization.OptionalField] public ChainData[] chains;
         [System.Runtime.Serialization.OptionalField] public RopeRouteData[] ropes;
         [System.Runtime.Serialization.OptionalField] public PlacementAnchorData placementAnchor;
+        [System.Runtime.Serialization.OptionalField] public MechanismJointData[] joints;
 
         public string lastWriteTime;
 
@@ -39,9 +40,13 @@ namespace Protobot.Builds {
 
             var firstRopes = (ropes ?? Array.Empty<RopeRouteData>()).OrderBy(rope => rope.id, StringComparer.Ordinal).ToArray();
             var secondRopes = (data.ropes ?? Array.Empty<RopeRouteData>()).OrderBy(rope => rope.id, StringComparer.Ordinal).ToArray();
-            return ChainKeys(chains).SequenceEqual(ChainKeys(data.chains)) && firstRopes.Length == secondRopes.Length &&
+            return JointKeys(joints).SequenceEqual(JointKeys(data.joints)) && ChainKeys(chains).SequenceEqual(ChainKeys(data.chains)) && firstRopes.Length == secondRopes.Length &&
                 firstRopes.Zip(secondRopes, (first, second) => first.id == second.id && first.SamePath(second)).All(equal => equal);
         }
+
+        private static IEnumerable<string> JointKeys(MechanismJointData[] values) =>
+            (values ?? Array.Empty<MechanismJointData>()).OrderBy(joint => joint.id, StringComparer.Ordinal)
+                .Select(joint => JsonUtility.ToJson(joint));
 
         private static IEnumerable<string> ChainKeys(ChainData[] values) => (values ?? Array.Empty<ChainData>())
             .Where(c => c?.members != null)

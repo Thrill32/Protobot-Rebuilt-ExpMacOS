@@ -28,13 +28,14 @@ namespace Protobot.Simulation {
             public SimulationPart gear;
             public HoleCollider clamp;
             public Node node;
-            public bool Linear => gear != null && gear.IsLinear;
+            public bool explicitLinear;
+            public bool Linear => explicitLinear || gear != null && gear.IsLinear;
         }
         private sealed class Edge { public Port from, to; public double factor; public Node frame; }
         private sealed class Node {
             public readonly List<GameObject> bodies = new();
             public readonly List<Edge> edges = new();
-            public bool assigned, linear, moving;
+            public bool assigned, linear, moving, authored, grounded;
             public int index;
             public Node carrier;
             public readonly List<Journal> journals = new();
@@ -58,8 +59,8 @@ namespace Protobot.Simulation {
         public bool HasWinch => winch != null;
         public bool HasWinchPawl => winch?.HasPawl == true;
         public bool PawlEngaged => winch?.PawlEngaged == true;
-        public double TimelineStart => winch?.MinTime ?? 0;
-        public double TimelineEnd => winch?.MaxTime ?? LoopDuration;
+        public double TimelineStart => winch?.MinTime ?? (linkage == null ? 0 : Math.Max(-4, linkage.MinimumInput / LinkageUnits));
+        public double TimelineEnd => winch?.MaxTime ?? (linkage == null ? LoopDuration : Math.Min(4, linkage.MaximumInput / LinkageUnits));
         public double RopeTravel => Time * (winch?.PayoutSpeed ?? 0);
         public Vector3 WinchTravelAxis => winch?.axis ?? Vector3.zero;
         public string WinchStatus { get; private set; }
@@ -70,7 +71,10 @@ namespace Protobot.Simulation {
         public string GlobalAngleReference { get; private set; }
         public double DriverDegrees => Time * 90;
         public double GlobalDriverDegrees => PositiveTurn(InitialDriverAngle + DriverDegrees);
-        public static bool IsDriver(GameObject body) => body != null &&
+        public static bool IsDriver(GameObject body) => IsMechanicalDriver(body) || body != null &&
+            MechanismJoints.ForPart(body.GetComponent<SavedObject>()).Any(joint => joint.kind != Builds.MechanismJointKind.Fixed);
+
+        private static bool IsMechanicalDriver(GameObject body) => body != null &&
             (body.GetComponent<Motor>() != null || body.GetComponent<Shaft>() != null || body.GetComponent<SimulationPart>() != null);
         public static string PartLabel(GameObject body) {
             if (body == null) return "Removed part";
@@ -89,13 +93,18 @@ namespace Protobot.Simulation {
                 _ => body.name.Replace("(Clone)", "")
             };
         }
-        public static MechanismSimulation Create(GameObject driver) {
+        public static MechanismSimulation Create(GameObject driver, string jointId = null) {
             if (!IsDriver(driver)) return null;
             var bodies = UnityEngine.Object.FindObjectsByType<SavedObject>(FindObjectsSortMode.None)
                 .OrderBy(s => s.ConnectionId, StringComparer.Ordinal).Select(s => s.gameObject).Where(Live).ToList();
             foreach (var body in bodies) body.transform.DOComplete();
             Physics.SyncTransforms();
             foreach (var detector in UnityEngine.Object.FindObjectsByType<HoleDetector>(FindObjectsSortMode.None)) detector.RefreshOverlaps();
+            var savedBodies = MechanismJoints.HasJoints
+                ? bodies.Select(body => body.GetComponent<SavedObject>()).GroupBy(saved => saved.ConnectionId, StringComparer.Ordinal)
+                    .Where(group => group.Count() == 1).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal)
+                : new Dictionary<string, SavedObject>(StringComparer.Ordinal);
+            var authored = MechanismJoints.Capture(savedBodies.Keys.ToHashSet());
             var parent = bodies.ToDictionary(b => b, b => b);
             GameObject Root(GameObject body) { while (parent[body] != body) { parent[body] = parent[parent[body]]; body = parent[body]; } return body; }
             void Union(GameObject a, GameObject b) { if (parent.ContainsKey(a) && parent.ContainsKey(b)) parent[Root(b)] = Root(a); }
@@ -107,11 +116,14 @@ namespace Protobot.Simulation {
             foreach (var body in bodies) {
                 var fastener = body.GetComponent<ConnectingPart>();
                 if (fastener is not (Screw or FixedFastener) || !fastener.CanFormConnection) continue;
-                foreach (var attached in fastener.GetAttachedParts() ?? new List<GameObject>())
-                    if (attached != null) Union(body, attached);
+                var attached = fastener.GetAttachedParts();
+                if (attached == null) continue;
+                var pivotFollowers = authored.Length == 0 ? null : AuthoredPivotFollowers(body.transform, attached, authored, savedBodies);
+                foreach (var follower in attached)
+                    if (follower != null && pivotFollowers?.Contains(follower) != true) Union(body, follower);
             }
             var ports = new List<Port>();
-            foreach (var body in bodies.Where(IsDriver)) {
+            foreach (var body in bodies.Where(IsMechanicalDriver)) {
                 var p = new Port { body = body, shaft = body.GetComponent<Shaft>(), motor = body.GetComponent<Motor>(), gear = body.GetComponent<SimulationPart>() };
                 if (p.shaft != null) { p.center = body.transform.position; p.axis = body.transform.forward; }
                 else if (p.motor != null && p.motor.ShaftHole != null) { p.center = p.motor.ShaftHole.transform.position; p.axis = p.motor.ShaftHole.transform.forward; }
@@ -141,8 +153,6 @@ namespace Protobot.Simulation {
                 var node = new Node(); node.bodies.AddRange(g); return node;
             });
             foreach (var port in ports) port.node = port.motor != null ? new Node() : nodes[Root(port.body)];
-            var source = ports.FirstOrDefault(p => p.body == driver);
-            if (source == null) return null;
             var links = new List<Edge>();
             Edge Link(Port a, Port b, double factor) {
                 var edge = new Edge { from = a, to = b, factor = factor };
@@ -162,7 +172,14 @@ namespace Protobot.Simulation {
             var gears = ports.Where(p => p.gear != null && p.gear.CanMesh).ToArray();
             for (int i = 0; i < gears.Length; i++) for (int j = i + 1; j < gears.Length; j++)
                 if (GearSnapping.TryTransmission(gears[i].gear, gears[j].gear, out double factor)) Link(gears[i], gears[j], factor);
-            var result = new MechanismSimulation { Driver = driver, DriverRotates = !source.Linear, DriverAxis = source.axis };
+            Node NodeOf(GameObject body) => parent.ContainsKey(body) ? nodes[Root(body)] : null;
+            var allNodes = nodes.Values.Concat(motors.Select(motor => motor.node)).ToArray();
+            for (int i = 0; i < allNodes.Length; i++) allNodes[i].index = i;
+            var result = new MechanismSimulation { Driver = driver };
+            var source = result.AttachExplicit(driver, jointId, authored, savedBodies, NodeOf, allNodes.Length, ports.FirstOrDefault(p => p.body == driver));
+            if (source == null) return result.HasConflict ? result : null;
+            result.DriverRotates = !source.Linear;
+            result.DriverAxis = source.axis;
             // A motor's housing is stationary. Its output angle follows the connected
             // shaft, including the shaft's initial phase, rather than the casing.
             var angleFrame = source.motor != null
@@ -186,9 +203,6 @@ namespace Protobot.Simulation {
                 if (first != null) result.chains.Add((chain, chainPorts[0], first,
                     chainPorts[0].gear.teeth * chainPorts[0].gear.chainPitch * contour.RotationSign(0)));
             }
-            Node NodeOf(GameObject body) => parent.ContainsKey(body) ? nodes[Root(body)] : null;
-            var allNodes = nodes.Values.Concat(motors.Select(motor => motor.node)).ToArray();
-            for (int i = 0; i < allNodes.Length; i++) allNodes[i].index = i;
             AddJournals(shafts, bores, sockets, NodeOf);
             var queue = new Queue<Node>();
             void Assign(Node node, Port anchor, double ratio) {
@@ -225,7 +239,7 @@ namespace Protobot.Simulation {
                 result.AddWinch(route, data, drum, NodeOf, ports, shafts);
             }
             else if (drivenRopes.Length > 1) result.WinchStatus = "Winch preview needs one driven rope route.";
-            result.HasFiniteLoop = !result.tracks.Any(t => t.linear);
+            result.HasFiniteLoop = !result.HasAuthoredJoints && !result.tracks.Any(t => t.linear);
             if (result.HasFiniteLoop) {
                 result.HasFiniteLoop = false;
                 for (int turns = 1; turns <= 10000; turns++) {
@@ -312,6 +326,7 @@ namespace Protobot.Simulation {
             if (winch != null) seconds = Math.Max(winch.MinTime, Math.Min(winch.MaxTime, seconds));
             if (!EvaluateFrames(seconds)) return;
             Time = seconds;
+            linkage?.Accept();
             foreach (var track in poseOrder) {
                 if (track.body == null) continue;
                 Pose displacement = track.nodeIndex >= 0 ? motions[track.nodeIndex] :
@@ -329,6 +344,7 @@ namespace Protobot.Simulation {
             foreach (var (route, _, _, _) in chains)
                 if (route != null) route.SetTravel(0);
             Time = 0;
+            linkage?.Reset();
         }
         public bool TryGetOriginal(GameObject body, out Pose pose) {
             var track = tracks.FirstOrDefault(t => t.body == body); pose = track != null ? track.start : default; return track != null;

@@ -17,6 +17,8 @@ namespace Protobot.Simulation {
         private readonly Button play, reset, commit, ropeRoute, pawl;
         private readonly List<(MechanismSimulation.Track track, Text text, RectTransform marker)> rows = new();
         private bool updating;
+        private readonly Button jointsButton;
+        internal JointPanel Joints { get; }
         private readonly Color accent = new(.18f, .67f, 1f, 1);
         public bool ContainsPointer => canvasObject != null && canvasObject.activeSelf && RectTransformUtility.RectangleContainsScreenPoint(panel, MouseInput.Position);
 
@@ -37,13 +39,18 @@ namespace Protobot.Simulation {
             help = Label(panel, "Help", "", 12, new Vector2(14, -33), new Vector2(-28, 22));
             help.horizontalOverflow = HorizontalWrapMode.Wrap;
             ropeRoute = Button(panel, "Rope Route", "Rope route…", -128, -33, 114, tool.EditRopeRoute);
+            jointsButton = Button(panel, "Edit Joints", "Joints…", -220, -33, 84, tool.ToggleJoints);
+            var jointsRect = (RectTransform)jointsButton.transform;
+            jointsRect.anchorMin = jointsRect.anchorMax = Vector2.one;
+            jointsRect.anchoredPosition = new Vector2(-220, -33);
+            Joints = new JointPanel(tool, panel);
             var ropeRect = (RectTransform)ropeRoute.transform;
             ropeRect.anchorMin = ropeRect.anchorMax = Vector2.one;
             ropeRect.anchoredPosition = new Vector2(-128, -33);
-            pawl = Button(panel, "Winch Pawl", "Pawl engaged", -258, -33, 122, tool.TogglePawl);
+            pawl = Button(panel, "Winch Pawl", "Pawl engaged", -348, -33, 122, tool.TogglePawl);
             var pawlRect = (RectTransform)pawl.transform;
             pawlRect.anchorMin = pawlRect.anchorMax = Vector2.one;
-            pawlRect.anchoredPosition = new Vector2(-258, -33);
+            pawlRect.anchoredPosition = new Vector2(-348, -33);
             pawlLabel = pawl.GetComponentInChildren<Text>();
             controls = Rect("Animation", panel, new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, -62), new Vector2(730, 210));
             play = Button(controls, "Play Pause", "Play", 14, 0, 66, tool.TogglePlayback);
@@ -105,22 +112,25 @@ namespace Protobot.Simulation {
         public void Refresh() {
             if (canvasObject == null) return;
             canvasObject.SetActive(SimulationTool.IsActive);
-            if (!canvasObject.activeSelf) return;
+            if (!canvasObject.activeSelf) { Joints.SetVisible(false); return; }
             inputGroup.interactable = !tool.IsTypingRotation && !tool.IsCommitting;
-            ropeRoute.gameObject.SetActive(CollaborationSession.CanEdit);
+            ropeRoute.gameObject.SetActive(CollaborationSession.CanEdit && !Joints.Visible);
+            jointsButton.interactable = CollaborationSession.CanPreview;
+            jointsButton.GetComponentInChildren<Text>().text = Joints.Visible ? "Close joints" : "Joints…";
             var model = tool.Current;
-            pawl.gameObject.SetActive(model?.HasWinchPawl == true);
+            pawl.gameObject.SetActive(model?.HasWinchPawl == true && !Joints.Visible);
             pawlLabel.text = model?.PawlEngaged == true ? "Pawl engaged" : "Pawl disengaged";
-            help.rectTransform.sizeDelta = new Vector2(pawl.gameObject.activeSelf ? -278 : ropeRoute.gameObject.activeSelf ? -156 : -28, 22);
+            help.rectTransform.sizeDelta = new Vector2(pawl.gameObject.activeSelf ? -360 : jointsButton.gameObject.activeSelf ? -230 : ropeRoute.gameObject.activeSelf ? -156 : -28, 22);
             float width = Mathf.Clamp(((RectTransform)canvasObject.transform).rect.width - 150, 260, 730);
-            panel.sizeDelta = new Vector2(width, tool.AnimationVisible ? 280 : 64);
+            panel.sizeDelta = new Vector2(width, Joints.Visible ? 236 : tool.AnimationVisible ? 280 : 64);
             // Scale just the animation interior on narrower windows; the status remains readable.
             controls.localScale = Vector3.one * Mathf.Min(1, width / 730);
-            controls.gameObject.SetActive(tool.AnimationVisible);
+            Joints.Resize(width);
+            controls.gameObject.SetActive(tool.AnimationVisible && !Joints.Visible);
             status.text = "Simulation · " + tool.Status + (model?.DriverRotates == true
                 ? $" · {model.DriverDegrees:0.##}° relative / {model.GlobalDriverDegrees:0.##}° global" : "");
             if (model?.HasWinch == true) status.text += $" · {RopeTravel(model.RopeTravel)}";
-            help.text = tool.ControlsText;
+            help.text = Joints.Visible ? "" : tool.ControlsText;
             play.interactable = reset.interactable = model != null && !tool.IsCommitting;
             commit.interactable = tool.CanSetPose;
             playLabel.text = tool.IsPlaying ? "Pause" : "Play";
@@ -128,7 +138,7 @@ namespace Protobot.Simulation {
             double start = model?.TimelineStart ?? 0;
             double duration = (model?.TimelineEnd ?? 4) - start;
             double time = model?.Time ?? 0;
-            double progress = duration <= 0 ? 0 : model?.HasWinch == true ? (time - start) / duration : ((time % duration) + duration) % duration / duration;
+            double progress = duration <= 0 ? 0 : model?.HasWinch == true || model?.HasAuthoredJoints == true ? (time - start) / duration : ((time % duration) + duration) % duration / duration;
             timeline.interactable = model != null && duration > 0;
             clock.text = model == null ? "Select a motor, gear or shaft to animate" : model.HasWinch ?
                 $"Load axis  {model.WinchTravelAxis.ToString("F2")}   ·   {start * 90:0.##}° to {model.TimelineEnd * 90:0.##}°" :
@@ -146,14 +156,14 @@ namespace Protobot.Simulation {
         private static string RopeTravel(double value) => value == 0 ? "0.00 in rope travel" :
             $"{Math.Abs(value):0.00} in {(value > 0 ? "payout" : "take-up")}";
 
-        private static RectTransform Rect(string name, Transform parent, Vector2 anchor, Vector2 pivot, Vector2 pos, Vector2 size) {
+        internal static RectTransform Rect(string name, Transform parent, Vector2 anchor, Vector2 pivot, Vector2 pos, Vector2 size) {
             var rect = new GameObject(name, typeof(RectTransform)).GetComponent<RectTransform>();
             rect.SetParent(parent, false); rect.anchorMin = rect.anchorMax = anchor; rect.pivot = pivot;
             rect.anchoredPosition = pos; rect.sizeDelta = size;
             return rect;
         }
-        private static Image Background(RectTransform rect, Color color) { var image = rect.gameObject.AddComponent<Image>(); image.color = color; return image; }
-        private static Text Label(Transform parent, string name, string text, int fontSize, Vector2 pos, Vector2 size, bool stretch = true) {
+        internal static Image Background(RectTransform rect, Color color) { var image = rect.gameObject.AddComponent<Image>(); image.color = color; return image; }
+        internal static Text Label(Transform parent, string name, string text, int fontSize, Vector2 pos, Vector2 size, bool stretch = true) {
             var rect = Rect(name, parent, Vector2.up, Vector2.up, pos, size);
             if (stretch) rect.anchorMax = Vector2.one;
             var label = rect.gameObject.AddComponent<Text>(); label.font = TransformFeedback.FeedbackFont; label.fontSize = fontSize;
@@ -161,7 +171,7 @@ namespace Protobot.Simulation {
             label.horizontalOverflow = HorizontalWrapMode.Overflow; label.verticalOverflow = VerticalWrapMode.Truncate;
             return label;
         }
-        private static Button Button(Transform parent, string name, string text, float x, float y, float width, UnityEngine.Events.UnityAction action) {
+        internal static Button Button(Transform parent, string name, string text, float x, float y, float width, UnityEngine.Events.UnityAction action) {
             var rect = Rect(name, parent, Vector2.up, Vector2.up, new Vector2(x, y), new Vector2(width, 28));
             Background(rect, new Color(.15f, .19f, .24f));
             var button = rect.gameObject.AddComponent<Button>(); button.targetGraphic = rect.GetComponent<Image>();
