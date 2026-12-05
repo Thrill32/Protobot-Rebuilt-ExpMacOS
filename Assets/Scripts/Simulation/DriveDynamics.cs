@@ -1,0 +1,104 @@
+using System;
+using UnityEngine;
+
+namespace Protobot.Simulation {
+    public readonly struct DynamicsSettings {
+        public double StallTorque { get; }
+        public double FreeSpeedRpm { get; }
+        public double Drive { get; }
+        public double BodyMassKg { get; }
+        public double DryFriction { get; }
+        public double ViscousFriction { get; }
+        public double AppliedTorque { get; }
+        public double WormFriction { get; }
+        public Vector3 Gravity { get; }
+
+        public DynamicsSettings(double stallTorque, double freeSpeedRpm, double drive, double bodyMassKg, double dryFriction,
+            double viscousFriction, double appliedTorque, double wormFriction, Vector3 gravity) {
+            StallTorque = stallTorque;
+            FreeSpeedRpm = freeSpeedRpm;
+            Drive = drive;
+            BodyMassKg = bodyMassKg;
+            DryFriction = dryFriction;
+            ViscousFriction = viscousFriction;
+            AppliedTorque = appliedTorque;
+            WormFriction = wormFriction;
+            Gravity = gravity;
+        }
+
+        internal bool Valid => FiniteNonnegative(StallTorque) && FiniteNonnegative(FreeSpeedRpm) &&
+            (StallTorque == 0 || FreeSpeedRpm > 0) && double.IsFinite(Drive) && Math.Abs(Drive) <= 1 &&
+            FiniteNonnegative(BodyMassKg) && FiniteNonnegative(DryFriction) && FiniteNonnegative(ViscousFriction) &&
+            double.IsFinite(AppliedTorque) && Math.Abs(AppliedTorque) <= 100000 && FiniteNonnegative(WormFriction) &&
+            WormFriction <= 2 && Gravity.sqrMagnitude <= 10000;
+        private static bool FiniteNonnegative(double value) => double.IsFinite(value) && value >= 0 && value <= 100000;
+    }
+
+    public readonly struct DynamicsBodyProperties {
+        public double MassKg { get; }
+        public Vector3 CenterOfMassInches { get; }
+        public Vector3 PrincipalInertia { get; }
+
+        public DynamicsBodyProperties(double massKg, Vector3 centerOfMassInches, Vector3 principalInertia) {
+            MassKg = massKg;
+            CenterOfMassInches = centerOfMassInches;
+            PrincipalInertia = principalInertia;
+        }
+
+        internal bool Valid => double.IsFinite(MassKg) && MassKg > 0 && MassKg <= 100000 &&
+            CenterOfMassInches.sqrMagnitude <= 1e8f && PrincipalInertia.sqrMagnitude <= 1e10f &&
+            PrincipalInertia.x > 0 && PrincipalInertia.y > 0 && PrincipalInertia.z > 0;
+    }
+
+    internal sealed class DriveDynamics {
+        private const double RestSpeed = .0002;
+        private readonly DynamicsSettings settings;
+        internal const double MaximumStep = 1.0 / 240;
+        internal double Angle, Speed, Time;
+        internal double MotorTorque { get; private set; }
+        internal string Status { get; private set; }
+
+        internal DriveDynamics(DynamicsSettings settings, double angle) {
+            this.settings = settings;
+            Angle = angle;
+        }
+
+        internal (double angle, double speed) Predict(double dt, double inertia, double gravityTorque,
+            double inertiaGradient, double wormThreshold, bool directWormDrive) {
+            // An unpowered motor is open circuit. A powered DC motor follows the
+            // linear stall/free-speed pair and develops braking torque above its no-load speed.
+            double noLoad = settings.FreeSpeedRpm * 2 * Math.PI / 60;
+            MotorTorque = settings.Drive == 0 || settings.StallTorque == 0 ? 0 :
+                Math.Clamp(settings.StallTorque * (settings.Drive - Speed / noLoad), -settings.StallTorque, settings.StallTorque);
+            double dryTorque = settings.DryFriction;
+            double external = gravityTorque + settings.AppliedTorque;
+            double frictionless = MotorTorque + external - settings.ViscousFriction * Speed -
+                .5 * inertiaGradient * Speed * Speed;
+            // Coulomb friction at the worm blocks output-side backdrive when the lead angle is below the friction angle.
+            double backdrive = directWormDrive ? gravityTorque : gravityTorque + settings.AppliedTorque + MotorTorque;
+            double driveTorque = directWormDrive ? settings.AppliedTorque + MotorTorque : 0;
+            if (wormThreshold > 0 && settings.WormFriction >= wormThreshold && Math.Abs(Speed) < RestSpeed &&
+                Math.Sign(backdrive) == Math.Sign(frictionless) && Math.Abs(backdrive) > Math.Abs(driveTorque)) {
+                Status = "Worm self-lock";
+                return (Angle, 0);
+            }
+            if (Math.Abs(Speed) < RestSpeed && Math.Abs(frictionless) <= dryTorque) {
+                Status = Math.Abs(MotorTorque) > RestSpeed ? "Stalled" : "At rest";
+                return (Angle, 0);
+            }
+            double kinetic = dryTorque * Math.Sign(Math.Abs(Speed) < RestSpeed ? frictionless : Speed);
+            double speed = Speed + dt * (frictionless - kinetic) / inertia;
+            if (Math.Sign(speed) != Math.Sign(Speed) && Math.Abs(frictionless) <= dryTorque) speed = 0;
+            Status = "Running";
+            return (Angle + dt * speed, speed);
+        }
+
+        internal void Accept(double angle, double speed, double elapsed) {
+            Angle = angle;
+            Speed = speed;
+            Time += elapsed;
+        }
+
+        internal void Block(string status) { Speed = 0; Status = status; }
+    }
+}

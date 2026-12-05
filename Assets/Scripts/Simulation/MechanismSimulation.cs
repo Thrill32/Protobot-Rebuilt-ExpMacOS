@@ -411,7 +411,9 @@ namespace Protobot.Simulation {
             Compose(frames[winchDrum.index], LocalMotion(track.center, track.axis, track.linear,
                 track.winchLoad ? winch.LoadDisplacement(seconds * winch.PayoutSpeed) : seconds * 90 * track.ratio));
         private static int Depth(Transform transform) { int depth = 0; while (transform.parent != null) { depth++; transform = transform.parent; } return depth; }
-        public void Restore() {
+        public void Restore() => Restore(preserveInputs: false);
+
+        private void Restore(bool preserveInputs) {
             foreach (var track in poseOrder)
                 if (track.body != null) track.body.transform.SetPositionAndRotation(track.start.position, track.start.rotation);
             foreach (var (route, _, _, _) in chains)
@@ -421,7 +423,7 @@ namespace Protobot.Simulation {
             foreach (var rope in routedWinches) rope.solver.Reset();
             ClearRopePreviews();
             ResetContacts();
-            ResetInputControls();
+            if (!preserveInputs) ResetInputControls();
         }
         public bool TryGetOriginal(GameObject body, out Pose pose) {
             var track = tracks.FirstOrDefault(t => t.body == body); pose = track != null ? track.start : default; return track != null;

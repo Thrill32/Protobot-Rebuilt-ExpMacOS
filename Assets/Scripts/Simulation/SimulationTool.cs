@@ -216,13 +216,14 @@ namespace Protobot.Simulation {
             RestorePreview();
             panel.InputPositions.Open(false);
             panel.RopeMaterial.Open(false);
+            panel.Dynamics.Open(false);
             panel.Joints.SetVisible(open, selected);
             consumedFrame = Time.frameCount;
             panel.Refresh();
         }
 
         public void ToggleAnimation() {
-            if (!active || panel.Joints.Visible || IsTypingRotation || committing) return;
+            if (!active || panel.Joints.Visible || panel.Dynamics.Visible || IsTypingRotation || committing) return;
             animation = !animation;
             playing = false;
             lastPointer = Mouse.current != null ? Mouse.current.position.ReadValue() : default;
@@ -231,19 +232,22 @@ namespace Protobot.Simulation {
         }
 
         public void TogglePlayback() {
-            if (!active || simulation == null || IsTypingRotation || committing) return;
+            if (!active || simulation == null || IsTypingRotation || committing || panel.Dynamics.Visible && !simulation.IsDynamics) return;
             animation = true;
             playing = !playing;
             panel.Refresh();
         }
 
         public void SetSpeed(float value) { if (IsTypingRotation || committing) return; speed = Mathf.Clamp(value, .1f, 4); panel?.Refresh(); }
-        public void Seek(double seconds) { if (simulation == null || IsTypingRotation || committing) return; playing = false; simulation.Evaluate(seconds); panel?.Refresh(); }
+        public void Seek(double seconds) { if (simulation == null || simulation.IsDynamics || IsTypingRotation || committing) return; playing = false; simulation.Evaluate(seconds); panel?.Refresh(); }
         public void ResetMotion() {
             if (!active || simulation == null || IsTypingRotation || committing) return;
             playing = false;
-            simulation.Restore();
-            simulation.Evaluate(0);
+            if (simulation.IsDynamics) simulation.ResetDynamics();
+            else {
+                simulation.Restore();
+                simulation.Evaluate(0);
+            }
             panel?.Refresh();
         }
         internal void ToggleInputPositions() {
@@ -257,7 +261,7 @@ namespace Protobot.Simulation {
         }
 
         public bool SetInput(string id, MechanismInputMode mode, double position = 0) {
-            if (simulation == null || committing || IsTypingRotation) return false;
+            if (simulation == null || simulation.IsDynamics || committing || IsTypingRotation) return false;
             playing = false;
             bool success = simulation.SetInput(id, mode, position);
             panel.Refresh();
@@ -265,7 +269,7 @@ namespace Protobot.Simulation {
         }
 
         internal bool SetInputs(IEnumerable<(string id, MechanismInputMode mode, double position)> changes, double? primary) {
-            if (simulation == null || committing || IsTypingRotation) return false;
+            if (simulation == null || simulation.IsDynamics || committing || IsTypingRotation) return false;
             playing = false;
             bool success = simulation.SetInputs(changes, primary);
             panel.Refresh();
@@ -283,11 +287,36 @@ namespace Protobot.Simulation {
         }
 
         public bool SetRopeMaterial(int route, RopeMaterial material) {
-            if (simulation == null || committing || IsTypingRotation) return false;
+            if (simulation == null || simulation.IsDynamics || committing || IsTypingRotation) return false;
             playing = false;
             bool applied = simulation.SetRopeMaterial(route, material);
             panel.Refresh();
             return applied;
+        }
+
+        internal void ToggleDynamicsPanel() {
+            if (simulation?.DriverRotates != true || committing || IsTypingRotation) return;
+            playing = false;
+            if (panel.Dynamics.Visible && simulation.IsDynamics) {
+                simulation.ExitDynamics();
+                simulation.Restore();
+                simulation.Evaluate(0);
+            }
+            animation = true;
+            panel.InputPositions.Open(false);
+            panel.RopeMaterial.Open(false);
+            panel.Dynamics.Open(!panel.Dynamics.Visible);
+            panel.Refresh();
+        }
+
+        public bool BeginDynamics(DynamicsSettings settings) {
+            if (simulation == null || simulation.IsDynamics || committing || IsTypingRotation) return false;
+            playing = false;
+            if (!simulation.BeginDynamics(settings)) { panel.Refresh(); return false; }
+            animation = true;
+            if (!panel.Dynamics.Visible) panel.Dynamics.Open(true);
+            panel.Refresh();
+            return true;
         }
 
         public void ToggleInterference() {
@@ -401,7 +430,7 @@ namespace Protobot.Simulation {
             if (IsRouting) return input.name == "Orbit" || input.name == "Pan" || input.name == "Noclip Camera";
             if (consumedFrame == Time.frameCount) return false;
             if (!IsActive) return true;
-            if (instance.IsTypingRotation || instance.simulation?.DriverRotates == true && MoveRotation.SlashPressed(Keyboard.current)) return false;
+            if (instance.IsTypingRotation || !instance.panel.Dynamics.Visible && instance.simulation?.DriverRotates == true && MoveRotation.SlashPressed(Keyboard.current)) return false;
             if (input.name.StartsWith("Simulation ", StringComparison.Ordinal) || input == instance.activateInput) return true;
             if (input.name == "Grouping Bypass" || input.name == "Snap Bypass") return true;
             if (KeyboardTransformTool.IsEditingText()) return false;
@@ -429,6 +458,13 @@ namespace Protobot.Simulation {
 
         private void ReadInput(Mouse mouse, Keyboard keyboard) {
             if (committing || CollaborationSession.BlocksUIInput || !CollaborationSession.CanPreview) return;
+            if (panel.Dynamics.Visible) {
+                if (keyboard?.escapeKey.wasPressedThisFrame == true) { Cancel(); return; }
+                if (playing && simulation?.IsDynamics == true)
+                    playing = simulation.AdvanceDynamics(UnityEngine.Time.unscaledDeltaTime);
+                panel.Refresh();
+                return;
+            }
             if (panel.RopeMaterial.Visible) {
                 if (keyboard?.escapeKey.wasPressedThisFrame == true) ToggleRopeMaterial();
                 return;
@@ -513,7 +549,7 @@ namespace Protobot.Simulation {
                 $"Enter: set pose · Esc: revert\n{reference}\n{next}    Invalid input: mouse control");
         }
 
-        internal string Status => simulation?.ConflictStatus ?? simulation?.ContactStatus ?? simulation?.MobilityStatus ?? status;
+        internal string Status => simulation?.ConflictStatus ?? simulation?.DynamicsStatus ?? simulation?.ContactStatus ?? simulation?.MobilityStatus ?? status;
         private string RotationHint => simulation?.DriverRotates == true ? " · /: rotation" : "";
         internal string ControlsText => animation
             ? $"Timeline: scrub · Set pose: keep changes{RotationHint} · Esc: revert · {activateInput.GetCurrentKeybind()}: manual"

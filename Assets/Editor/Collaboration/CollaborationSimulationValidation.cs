@@ -38,6 +38,10 @@ namespace ProtobotEditorTools {
             SessionState.SetBool(Key + ".Linkage", true);
             Smoke();
         }
+        public static void DynamicsSmoke() {
+            SessionState.SetBool(Key + ".Dynamics", true);
+            Smoke();
+        }
         [InitializeOnLoadMethod]
         private static void Resume() { if (SessionState.GetBool(Key, false)) { frames = 0; EditorApplication.update += Tick; } }
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -57,7 +61,9 @@ namespace ProtobotEditorTools {
                 SessionState.SetBool(Key + ".MovingSupports", false);
                 bool linkage = SessionState.GetBool(Key + ".Linkage", false);
                 SessionState.SetBool(Key + ".Linkage", false);
-                if (movingSupports || linkage) await CheckPrivatePose(linkage);
+                bool dynamics = SessionState.GetBool(Key + ".Dynamics", false);
+                SessionState.SetBool(Key + ".Dynamics", false);
+                if (movingSupports || linkage || dynamics) await CheckPrivatePose(linkage || dynamics, dynamics);
                 else {
                     await Check();
                     Debug.Log("Collaboration simulation validation passed: shared chain add/remove/history, atomic Alt/paste/import chain copies, rigid-set Move, private mouse/timeline/playback, no preview ghosts or reservations, accepted file saves, mouse and Set pose commits, compound personal undo/redo, remote edit invalidation, stale graph rejection, contention and disconnect recovery.");
@@ -66,7 +72,7 @@ namespace ProtobotEditorTools {
             }
             catch (Exception error) { Debug.LogException(error); EditorApplication.Exit(1); }
         }
-        private static async Task CheckPrivatePose(bool linkage) {
+        private static async Task CheckPrivatePose(bool linkage, bool dynamics) {
             GameObject.Find("Splash Screen")?.SetActive(false);
             GameObject driver;
             SavedObject frame = null;
@@ -121,7 +127,14 @@ namespace ProtobotEditorTools {
                 }
                 tool.Activate();
                 Require(tool.Begin(parts[driverId]), "Could not start the shared simulation preview.");
-                foreach (double seconds in new[] { .5, -.75, 1.25 }) {
+                if (dynamics) {
+                    Require(tool.Current.SetBodyDynamics(parts[driverId], new DynamicsBodyProperties(.4, Vector3.zero, Vector3.one * .04f)),
+                        "The dynamics fixture could not set its inertia.");
+                    Require(tool.BeginDynamics(new DynamicsSettings(1.5, 80, 1, .4, 0, 0, 0, 0, Vector3.zero)), tool.Current.DynamicsStatus);
+                    Require(tool.Current.AdvanceDynamics(.25) && tool.Current.AdvanceDynamics(.25), tool.Current.DynamicsStatus);
+                    Require(Vector3.Distance(parts[driverId].transform.position, Position(carried[0])) > .1f, "The private dynamic load did not move.");
+                }
+                else foreach (double seconds in new[] { .5, -.75, 1.25 }) {
                     tool.Seek(seconds);
                     Require(!tool.Current.HasConflict && carried.All(part =>
                         Vector3.Distance(parts[part.id].transform.position, Position(part)) > .1f),
@@ -138,7 +151,7 @@ namespace ProtobotEditorTools {
                 Require(DocumentModel.Hash(peer.Snapshot) == DocumentModel.Hash(baseline) && ghosts == 0 && !CollaborationSession.HasReservation,
                     "Support scrubbing leaked to the peer.");
                 var expected = carried.Select(part => CollaborationScene.CaptureLive(parts[part.id])).ToArray();
-                var button = Object.FindObjectsByType<UnityEngine.UI.Button>(FindObjectsInactive.Include, FindObjectsSortMode.None).Single(control => control.name == "Set Pose");
+                var button = Object.FindObjectsByType<UnityEngine.UI.Button>(FindObjectsInactive.Include, FindObjectsSortMode.None).Single(control => control.name == (dynamics ? "Set Dynamics Pose" : "Set Pose"));
                 Require(button.interactable, "Set Pose is unavailable for the shared moving supports.");
                 button.onClick.Invoke();
                 await Accepted(baseline.revision + 1, expected);
@@ -157,7 +170,7 @@ namespace ProtobotEditorTools {
                             Quaternion.Angle(Rotation(pose), Rotation(remote[pose.id])) < .08f,
                             "The peer received the wrong supported shaft pose.");
                 }
-                Debug.Log($"{(linkage ? "Linkage" : "Moving-support")} collaboration passed with room catalog {catalog.hash}; bundled catalog {bundled.hash}. Two clients joined. Private scrub/save, Set Pose, Undo and Redo passed.");
+                Debug.Log($"{(dynamics ? "Dynamics" : linkage ? "Linkage" : "Moving-support")} collaboration passed with room catalog {catalog.hash}; bundled catalog {bundled.hash}. Two clients joined. Private scrub/save, Set Pose, Undo and Redo passed.");
             }
             finally {
                 await peer.LeaveAsync();
