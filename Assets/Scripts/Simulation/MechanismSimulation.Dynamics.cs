@@ -1,12 +1,23 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Diagnostics;
 using UnityEngine;
 
 namespace Protobot.Simulation {
     public sealed partial class MechanismSimulation {
         private const double PoseProbe = .0015;
         private const double MinimumInertia = 1e-10;
+        private const double RadiansPerSimulationSecond = Math.PI / 2;
+        private const int MaxStepsPerFrame = 8;
+        private const double MaxWorkMilliseconds = 4;
+        private const double TimeTolerance = 1e-9;
+
+        private sealed class DynamicsContact {
+            public double clearAngle, blockedAngle, step;
+            public string reason;
+            public int remaining = 14;
+        }
         private sealed class MassSample {
             public Track track;
             public double mass;
@@ -15,6 +26,12 @@ namespace Protobot.Simulation {
 
         private readonly Dictionary<GameObject, DynamicsBodyProperties> bodyDynamics = new();
         private MassSample[] massSamples;
+        private Pose[] massAtCenter, massBefore, massAfter, dynamicsMotions, dynamicsFrames;
+        private (double ratio, double cosine, double sine)[] fixedGravity;
+        private double fixedInertia;
+        private bool dynamicsPoseChanged, haveCenter, haveMass;
+        private double cachedInertia, cachedGravity, cachedGradient;
+        private DynamicsContact dynamicsContact;
         private DriveDynamics dynamics;
         private DynamicsSettings dynamicSettings;
         private double wormThreshold, dynamicsRemainder;
@@ -23,6 +40,13 @@ namespace Protobot.Simulation {
         public double DynamicsElapsed => dynamics?.Time ?? 0;
         public double DynamicsSpeedRpm => (dynamics?.Speed ?? 0) * 60 / (2 * Math.PI);
         public double DynamicsMotorTorque => dynamics?.MotorTorque ?? 0;
+        public double DynamicsPeakRpm => dynamics?.PeakRpm ?? 0;
+        public double DynamicsMeanRpm => dynamics?.MeanRpm ?? 0;
+        public double DynamicsPeakTorque => dynamics?.PeakTorque ?? 0;
+        public double DynamicsMeanTorque => dynamics?.MeanTorque ?? 0;
+        public double DynamicsNetDegrees => dynamics?.NetDegrees ?? 0;
+        public bool DynamicsBehind { get; private set; }
+        internal bool ResolvingDynamicsContact => dynamicsContact != null;
         public string DynamicsStatus { get; private set; }
         public string DynamicsAssumptions { get; private set; }
 
@@ -102,47 +126,95 @@ namespace Protobot.Simulation {
             }
 
             massSamples = masses.ToArray();
+            massAtCenter = new Pose[massSamples.Length];
+            massBefore = new Pose[massSamples.Length];
+            massAfter = new Pose[massSamples.Length];
+            dynamicsMotions = new Pose[motions.Length];
+            dynamicsFrames = new Pose[frames.Length];
             dynamicSettings = settings;
+            PrepareFixedAxisMass();
             (wormThreshold, inputOnWorm) = WormBackdriveThreshold();
             DynamicsAssumptions = (estimated == 0 ? "Using supplied masses and inertias." :
                 $"Box inertia estimated for {estimated} of {massSamples.Length} parts." +
                 (fallback > 0 ? $" Fallback mass used for {fallback}." : "")) +
-                " Linear motor curve and inelastic contact." +
+                " Linear motor curve." +
+                (checkContacts ? " Body interference stops motion at contact." : " Body interference off. Joint and travel limits active.") +
                 (wormThreshold > 0 ? " Worm self-lock uses the lead and friction angles." : "");
             priorInterference = ChecksInterference;
-            if (checkContacts && !ChecksInterference) SetInterferenceCheck(true);
+            if (checkContacts != priorInterference) SetInterferenceCheck(checkContacts);
             if (HasConflict) { DynamicsStatus = ConflictStatus; return false; }
-            dynamics = new DriveDynamics(settings, Time * Math.PI / 2);
-            dynamicsRemainder = 0;
-            DynamicsStatus = "Ready";
+            RestartDynamics();
             return true;
+        }
+
+        private void RestartDynamics() {
+            dynamics = new DriveDynamics(dynamicSettings, Time * RadiansPerSimulationSecond);
+            dynamicsRemainder = 0;
+            dynamicsContact = null;
+            dynamicsPoseChanged = haveCenter = haveMass = DynamicsBehind = false;
+            DynamicsStatus = HasConflict ? ConflictStatus : "Ready";
         }
 
         public void ResetDynamics() {
             if (!IsDynamics) return;
             Restore(preserveInputs: true);
             Evaluate(0);
-            dynamics = new DriveDynamics(dynamicSettings, Time * Math.PI / 2);
+            RestartDynamics();
+        }
+
+        internal void PauseDynamics() {
             dynamicsRemainder = 0;
-            DynamicsStatus = HasConflict ? ConflictStatus : "Ready";
+            DynamicsBehind = false;
         }
 
         public void ExitDynamics() {
-            if (IsDynamics && !priorInterference && ChecksInterference) SetInterferenceCheck(false);
+            if (IsDynamics && priorInterference != ChecksInterference) SetInterferenceCheck(priorInterference);
             dynamics = null;
+            dynamicsContact = null;
             massSamples = null;
-            dynamicsRemainder = 0;
+            fixedGravity = null;
+            massAtCenter = massBefore = massAfter = dynamicsMotions = dynamicsFrames = null;
+            PauseDynamics();
             DynamicsStatus = DynamicsAssumptions = null;
         }
 
-        public bool AdvanceDynamics(double elapsed) {
-            if (dynamics == null || !IsValid || !double.IsFinite(elapsed) || elapsed <= 0) return false;
-            dynamicsRemainder += Math.Min(elapsed, .25);
-            while (dynamicsRemainder + 1e-10 >= DriveDynamics.MaximumStep) {
-                dynamicsRemainder -= DriveDynamics.MaximumStep;
-                if (!IntegrateDynamics(DriveDynamics.MaximumStep)) return false;
+        public bool AdvanceDynamics(double elapsed) => RunDynamics(elapsed, double.PositiveInfinity, interactive: false);
+
+        public bool AdvanceDynamicsFrame(double elapsed, double endTime) => RunDynamics(elapsed, endTime, interactive: true);
+
+        private bool RunDynamics(double elapsed, double endTime, bool interactive) {
+            if (dynamics == null || !IsValid || !double.IsFinite(elapsed) || elapsed <= 0 || double.IsNaN(endTime)) return false;
+            dynamicsRemainder = Math.Min(dynamicsRemainder + elapsed, interactive ? .10 : .25);
+            long began = interactive ? Stopwatch.GetTimestamp() : 0;
+            int work = 0;
+            bool running = true;
+            while (dynamicsContact != null || dynamics.Time < endTime - TimeTolerance) {
+                double step = Math.Min(DriveDynamics.MaximumStep, endTime - dynamics.Time);
+                if (dynamicsContact == null && dynamicsRemainder + TimeTolerance < step) break;
+                if (interactive && work > 0 && (work >= MaxStepsPerFrame ||
+                    (Stopwatch.GetTimestamp() - began) * 1000.0 / Stopwatch.Frequency >= MaxWorkMilliseconds)) break;
+                work++;
+                if (dynamicsContact == null) {
+                    dynamicsRemainder -= step;
+                    running = IntegrateDynamics(step);
+                }
+                else running = RefineDynamicsContact();
+                if (!running) break;
             }
-            return true;
+            if (dynamicsPoseChanged) {
+                Array.Copy(dynamicsMotions, motions, motions.Length);
+                Array.Copy(dynamicsFrames, frames, frames.Length);
+                PresentPose(refreshInputs: false);
+                dynamicsPoseChanged = false;
+            }
+            bool complete = running && dynamicsContact == null && dynamics.Time >= endTime - TimeTolerance;
+            if (complete) {
+                DynamicsStatus = dynamics.Status is "Stalled" or "Worm self-lock" or "At rest"
+                    ? "Run complete · " + dynamics.Status : "Run complete";
+            }
+            if (!running || complete) PauseDynamics();
+            else DynamicsBehind = interactive && dynamicsContact == null && dynamicsRemainder >= DriveDynamics.MaximumStep;
+            return running && !complete;
         }
 
         private bool IntegrateDynamics(double step) {
@@ -158,24 +230,17 @@ namespace Protobot.Simulation {
                 DynamicsStatus = dynamics.Status;
                 return true;
             }
-            Evaluate(prediction.angle / (Math.PI / 2));
-            if (HasConflict) {
-                string reason = ConflictStatus;
-                // The visual solver keeps its last valid pose. Find first contact on
-                // the current path and dissipate the driver speed there.
-                double low = current, high = prediction.angle;
-                for (int i = 0; i < 14; i++) {
-                    double middle = (low + high) * .5;
-                    if (EvaluateSweep(middle / (Math.PI / 2))) low = middle;
-                    else high = middle;
-                }
-                Evaluate(low / (Math.PI / 2));
-                dynamics.Accept(Time * Math.PI / 2, 0, step);
-                dynamics.Block("At contact");
-                DynamicsStatus = $"At contact. {reason}";
-                return false;
+            if (!AcceptDynamicsPose(prediction.angle)) {
+                // Refine only the last integration step. Each probe can yield to
+                // the next rendered frame without publishing an invalid pose.
+                dynamicsContact = new DynamicsContact {
+                    clearAngle = current, blockedAngle = prediction.angle, step = step, reason = ConflictStatus
+                };
+                ConflictStatus = null;
+                DynamicsStatus = "Locating contact…";
+                return true;
             }
-            double angle = Time * Math.PI / 2;
+            double angle = Time * RadiansPerSimulationSecond;
             if (Math.Abs(angle - prediction.angle) > 1e-7) {
                 dynamics.Accept(angle, 0, step);
                 dynamics.Block("At travel stop");
@@ -187,29 +252,110 @@ namespace Protobot.Simulation {
             return true;
         }
 
-        private bool SampleMass(double angle, out double inertia, out double gravity, out double gradient) {
-            inertia = gravity = gradient = 0;
-            Pose[] center = ProbePoses(angle);
-            if (center == null) return false;
-            Pose[] previous = ProbePoses(angle - PoseProbe);
-            Pose[] next = ProbePoses(angle + PoseProbe);
-            ConflictStatus = null;
-            if (previous == null && next == null) return false;
-            if (previous != null && next != null) {
-                var before = EffectiveMass(previous, center, PoseProbe);
-                var after = EffectiveMass(center, next, PoseProbe);
-                (inertia, gravity) = EffectiveMass(previous, next, 2 * PoseProbe);
-                gradient = (after.inertia - before.inertia) / PoseProbe;
+        private bool RefineDynamicsContact() {
+            var contact = dynamicsContact;
+            if (contact.remaining-- > 0 && Math.Abs(contact.clearAngle - contact.blockedAngle) > .00001) {
+                double middle = (contact.clearAngle + contact.blockedAngle) * .5;
+                if (EvaluateSweep(middle / RadiansPerSimulationSecond)) contact.clearAngle = middle;
+                else contact.blockedAngle = middle;
+                ConflictStatus = null;
+                return true;
             }
-            else (inertia, gravity) = previous != null ? EffectiveMass(previous, center, PoseProbe) : EffectiveMass(center, next, PoseProbe);
-            return inertia > MinimumInertia && double.IsFinite(gravity) && double.IsFinite(gradient);
+            if (contact.clearAngle != dynamics.Angle) AcceptDynamicsPose(contact.clearAngle);
+            ConflictStatus = null;
+            dynamics.Accept(Time * RadiansPerSimulationSecond, 0, contact.step);
+            dynamics.Block("At contact");
+            DynamicsStatus = $"At contact. {contact.reason}";
+            dynamicsContact = null;
+            return false;
         }
 
-        private Pose[] ProbePoses(double angle) {
-            double time = angle / (Math.PI / 2);
-            if (linkage != null && (angle < linkage.MinimumInput - 1e-6 || angle > linkage.MaximumInput + 1e-6)) return null;
-            if (winch != null && (time < winch.MinTime || time > winch.MaxTime) || !EvaluateContacts(time)) return null;
-            return massSamples.Select(sample => Compose(Displacement(sample.track, time), sample.track.start)).ToArray();
+        private bool AcceptDynamicsPose(double angle) {
+            if (!AcceptPose(angle / RadiansPerSimulationSecond)) return false;
+            if (fixedGravity == null) {
+                ReadMassPoses(Time, massAtCenter);
+                haveCenter = true;
+            }
+            haveMass = false;
+            Array.Copy(motions, dynamicsMotions, motions.Length);
+            Array.Copy(frames, dynamicsFrames, frames.Length);
+            dynamicsPoseChanged = true;
+            return true;
+        }
+
+        private void PrepareFixedAxisMass() {
+            fixedGravity = null;
+            fixedInertia = 0;
+            if (linkage != null || HasWinch || acceptedCoordinates != null ||
+                frameOrder.Any(node => node.moving && (node.carrier != null || node.linear ||
+                    node.journals.Any(journal => journal.support.moving ||
+                        !SameAxis(journal.center, journal.axis, node.center, node.axis))))) return;
+
+            var gravityByRatio = new Dictionary<double, (double cosine, double sine)>();
+            var nodes = new Node[frameOrder.Length];
+            foreach (var node in frameOrder) nodes[node.index] = node;
+            foreach (var part in massSamples) {
+                var track = part.track;
+                var node = nodes[track.nodeIndex];
+                if (!node.assigned || node.ratio == 0) continue;
+                var radius = Point(track.start, part.center) - node.center;
+                var tangent = Vector3.Cross(node.axis, radius) * (float)(VexDynamicsDefaults.MetersPerInch * node.ratio);
+                var axisInBody = Quaternion.Inverse(track.start.rotation) * node.axis * (float)node.ratio;
+                fixedInertia += part.mass * tangent.sqrMagnitude + Vector3.Dot(part.inertia, Vector3.Scale(axisInBody, axisInBody));
+                if (dynamicSettings.Gravity == Vector3.zero) continue;
+                gravityByRatio.TryGetValue(node.ratio, out var weight);
+                weight.cosine += part.mass * Vector3.Dot(dynamicSettings.Gravity, tangent);
+                weight.sine += part.mass * Vector3.Dot(dynamicSettings.Gravity, Vector3.Cross(node.axis, tangent));
+                gravityByRatio[node.ratio] = weight;
+            }
+            fixedGravity = gravityByRatio.Select(term => (term.Key, term.Value.cosine, term.Value.sine)).ToArray();
+        }
+
+        private bool SampleMass(double angle, out double inertia, out double gravity, out double gradient) {
+            if (fixedGravity != null) {
+                inertia = fixedInertia;
+                gravity = 0;
+                gradient = 0;
+                foreach (var (ratio, cosine, sine) in fixedGravity)
+                    gravity += cosine * Math.Cos(angle * ratio) + sine * Math.Sin(angle * ratio);
+                return inertia > MinimumInertia && double.IsFinite(gravity);
+            }
+            inertia = cachedInertia;
+            gravity = cachedGravity;
+            gradient = cachedGradient;
+            if (haveMass) return true;
+            if (!haveCenter && !ProbePoses(angle, massAtCenter)) return false;
+            haveCenter = true;
+            bool previous = ProbePoses(angle - PoseProbe, massBefore);
+            bool next = ProbePoses(angle + PoseProbe, massAfter);
+            ConflictStatus = null;
+            if (!previous && !next) return false;
+            gradient = 0;
+            if (previous && next) {
+                var before = EffectiveMass(massBefore, massAtCenter, PoseProbe);
+                var after = EffectiveMass(massAtCenter, massAfter, PoseProbe);
+                (inertia, gravity) = EffectiveMass(massBefore, massAfter, 2 * PoseProbe);
+                gradient = (after.inertia - before.inertia) / PoseProbe;
+            }
+            else (inertia, gravity) = previous ? EffectiveMass(massBefore, massAtCenter, PoseProbe) :
+                EffectiveMass(massAtCenter, massAfter, PoseProbe);
+            (cachedInertia, cachedGravity, cachedGradient) = (inertia, gravity, gradient);
+            return haveMass = inertia > MinimumInertia && double.IsFinite(gravity) && double.IsFinite(gradient);
+        }
+
+        private bool ProbePoses(double angle, Pose[] result) {
+            double time = angle / RadiansPerSimulationSecond;
+            if (linkage != null && (angle < linkage.MinimumInput - 1e-6 || angle > linkage.MaximumInput + 1e-6)) return false;
+            if (winch != null && (time < winch.MinTime || time > winch.MaxTime) || !EvaluateContacts(time)) return false;
+            ReadMassPoses(time, result);
+            return true;
+        }
+
+        private void ReadMassPoses(double time, Pose[] result) {
+            for (int i = 0; i < massSamples.Length; i++) {
+                var track = massSamples[i].track;
+                result[i] = Compose(Displacement(track, time), track.start);
+            }
         }
 
         private (double inertia, double gravity) EffectiveMass(Pose[] before, Pose[] after, double difference) {

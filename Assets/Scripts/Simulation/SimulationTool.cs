@@ -33,6 +33,9 @@ namespace Protobot.Simulation {
         public ChainRoutingPanel RouteEditor { get; private set; }
         private bool active, animation, playing;
         internal bool ReversePlayback { get; private set; }
+        internal double DynamicsRunDuration { get; private set; } = 5;
+        internal double DynamicsPlaybackRate { get; private set; } = 1;
+        private double nextDynamicsRefresh;
         private int beganFrame;
         private Vector2 lastPointer;
         private float speed = 1;
@@ -56,7 +59,7 @@ namespace Protobot.Simulation {
         public bool AnimationVisible => animation;
         public bool IsTypingRotation => numericInput.IsOpen;
         public bool IsCommitting => committing;
-        public bool CanSetPose => simulation != null && !simulation.HasConflict && !IsTypingRotation && !committing && CollaborationSession.CanEdit;
+        public bool CanSetPose => simulation != null && !simulation.HasConflict && !simulation.ResolvingDynamicsContact && !IsTypingRotation && !committing && CollaborationSession.CanEdit;
         public float Speed => speed;
 
         private void Awake() {
@@ -236,7 +239,19 @@ namespace Protobot.Simulation {
             if (!active || simulation == null || IsTypingRotation || committing || panel.Dynamics.Visible && !simulation.IsDynamics) return;
             animation = true;
             playing = !playing;
+            if (simulation.IsDynamics) {
+                if (!playing) simulation.PauseDynamics();
+                else if (simulation.DynamicsElapsed >= DynamicsRunDuration - 1e-8) simulation.ResetDynamics();
+                nextDynamicsRefresh = 0;
+            }
             panel.Refresh();
+        }
+
+        internal void CycleDynamicsRate() {
+            if (simulation?.IsDynamics != true || committing) return;
+            DynamicsPlaybackRate = DynamicsPlaybackRate switch { 1 => .5, .5 => .25, _ => 1 };
+            simulation.PauseDynamics();
+            panel.Dynamics.RefreshDisplay();
         }
 
         public void TogglePlaybackDirection() {
@@ -316,10 +331,13 @@ namespace Protobot.Simulation {
             panel.Refresh();
         }
 
-        public bool BeginDynamics(DynamicsSettings settings) {
-            if (simulation == null || simulation.IsDynamics || committing || IsTypingRotation) return false;
+        public bool BeginDynamics(DynamicsSettings settings, double duration = 5, bool checkInterference = true) {
+            if (simulation == null || simulation.IsDynamics || committing || IsTypingRotation ||
+                !double.IsFinite(duration) || duration < .1 || duration > 120) return false;
             playing = false;
-            if (!simulation.BeginDynamics(settings)) { panel.Refresh(); return false; }
+            if (!simulation.BeginDynamics(settings, checkInterference)) { panel.Refresh(); return false; }
+            DynamicsRunDuration = duration;
+            DynamicsPlaybackRate = 1;
             animation = true;
             if (!panel.Dynamics.Visible) panel.Dynamics.Open(true);
             panel.Refresh();
@@ -348,7 +366,7 @@ namespace Protobot.Simulation {
         }
 
         public void Commit() {
-            if (simulation == null || simulation.HasConflict || IsTypingRotation || committing) return;
+            if (simulation == null || simulation.HasConflict || simulation.ResolvingDynamicsContact || IsTypingRotation || committing) return;
             if (CollaborationSession.IsShared && !CanSetPose) { status = "Cannot set pose while shared editing is unavailable"; panel?.Refresh(); return; }
             playing = false;
             var changed = simulation.tracks.Where(t => t.rotates && t.body != null &&
@@ -467,9 +485,14 @@ namespace Protobot.Simulation {
             if (committing || CollaborationSession.BlocksUIInput || !CollaborationSession.CanPreview) return;
             if (panel.Dynamics.Visible) {
                 if (keyboard?.escapeKey.wasPressedThisFrame == true) { Cancel(); return; }
-                if (playing && simulation?.IsDynamics == true)
-                    playing = simulation.AdvanceDynamics(UnityEngine.Time.unscaledDeltaTime);
-                panel.Refresh();
+                if (playing && simulation?.IsDynamics == true) {
+                    playing = simulation.AdvanceDynamicsFrame(Time.unscaledDeltaTime * DynamicsPlaybackRate, DynamicsRunDuration);
+                    double now = Time.unscaledTimeAsDouble;
+                    if (!playing || now >= nextDynamicsRefresh) {
+                        nextDynamicsRefresh = now + .1;
+                        panel.Dynamics.RefreshDisplay();
+                    }
+                }
                 return;
             }
             if (panel.RopeMaterial.Visible) {

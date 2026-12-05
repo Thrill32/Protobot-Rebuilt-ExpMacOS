@@ -49,9 +49,12 @@ namespace Protobot.Simulation {
                 if (rope.route != null) rope.route.ClearMotionPreview();
         }
 
-        private void AcceptRopePreviews() {
+        private void AcceptRopePoses() {
+            foreach (var rope in routedWinches) rope.solver.Accept();
+        }
+
+        private void PresentRopePoses() {
             foreach (var rope in routedWinches) {
-                rope.solver.Accept();
                 if (rope.solver.MaterialActive && rope.route != null)
                     rope.route.ShowMotionPreview(rope.solver.PreviewContour, rope.solver.PreviewBudget, (float)rope.solver.Slack);
             }

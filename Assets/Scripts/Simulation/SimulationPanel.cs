@@ -164,7 +164,7 @@ namespace Protobot.Simulation {
             if (clutch.gameObject.activeSelf) reservedWidth += 130;
             help.rectTransform.sizeDelta = new Vector2(-reservedWidth, 22);
             float width = Mathf.Clamp(((RectTransform)canvasObject.transform).rect.width - 150, 260, 730);
-            panel.sizeDelta = new Vector2(width, Dynamics.Visible ? Dynamics.Running ? 204 : 390 : Joints.Visible ? 236 : InputPositions.Visible ? 215 : RopeMaterial.Visible ? 196 : tool.AnimationVisible ? 280 : 64);
+            panel.sizeDelta = new Vector2(width, Dynamics.Visible ? Dynamics.Running ? 294 : 420 : Joints.Visible ? 236 : InputPositions.Visible ? 215 : RopeMaterial.Visible ? 196 : tool.AnimationVisible ? 280 : 64);
             // Scale just the animation interior on narrower windows; the status remains readable.
             controls.localScale = Vector3.one * Mathf.Min(1, width / 730);
             Joints.Resize(width);
@@ -176,9 +176,10 @@ namespace Protobot.Simulation {
             Dynamics.Resize(width);
             Dynamics.Refresh();
             controls.gameObject.SetActive(tool.AnimationVisible && !Joints.Visible && !InputPositions.Visible && !RopeMaterial.Visible && !Dynamics.Visible);
-            status.text = "Simulation · " + tool.Status + (model?.DriverRotates == true
-                ? $" · {model.DriverDegrees:0.##}° relative / {model.GlobalDriverDegrees:0.##}° global" : "");
-            if (model?.HasWinch == true) status.text += $" · {RopeTravel(model.RopeTravel)}";
+            status.text = Dynamics.Visible ? $"Dynamics · {MechanismSimulation.PartLabel(model?.Driver)}" :
+                "Simulation · " + tool.Status + (model?.DriverRotates == true
+                    ? $" · {model.DriverDegrees:0.##}° relative / {model.GlobalDriverDegrees:0.##}° global" : "");
+            if (model?.HasWinch == true && !Dynamics.Visible) status.text += $" · {RopeTravel(model.RopeTravel)}";
             help.text = Joints.Visible || InputPositions.Visible || RopeMaterial.Visible || Dynamics.Visible ? "" : tool.ControlsText;
             play.interactable = reset.interactable = model != null && !tool.IsCommitting;
             commit.interactable = tool.CanSetPose;

@@ -54,13 +54,21 @@ namespace Protobot.Simulation {
         private const double RestSpeed = .0002;
         private readonly DynamicsSettings settings;
         internal const double MaximumStep = 1.0 / 240;
+        private readonly double startingAngle;
+        private double travel, torqueIntegral;
         internal double Angle, Speed, Time;
+        internal double NetDegrees => (Angle - startingAngle) * Mathf.Rad2Deg;
+        internal double PeakRpm { get; private set; }
+        internal double PeakTorque { get; private set; }
+        internal double MeanRpm => Time > 0 ? ToRpm(travel / Time) : 0;
+        internal double MeanTorque => Time > 0 ? torqueIntegral / Time : 0;
+        private double startingTorque;
         internal double MotorTorque { get; private set; }
         internal string Status { get; private set; }
 
         internal DriveDynamics(DynamicsSettings settings, double angle) {
             this.settings = settings;
-            Angle = angle;
+            startingAngle = Angle = angle;
         }
 
         internal (double angle, double speed) Predict(double dt, double inertia, double gravityTorque,
@@ -71,7 +79,7 @@ namespace Protobot.Simulation {
             bool powered = settings.Drive != 0 && settings.StallTorque > 0;
             double motorSlope = powered ? settings.StallTorque / noLoad : 0;
             double commandedTorque = settings.StallTorque * settings.Drive;
-            MotorTorque = MotorAt(Speed);
+            startingTorque = MotorTorque = MotorAt(Speed);
 
             double MotorAt(double speed) => powered
                 ? Math.Clamp(commandedTorque - motorSlope * speed, -settings.StallTorque, settings.StallTorque)
@@ -108,11 +116,22 @@ namespace Protobot.Simulation {
         }
 
         internal void Accept(double angle, double speed, double elapsed) {
+            PeakRpm = Math.Max(PeakRpm, ToRpm(Math.Max(Math.Abs(Speed), Math.Abs(speed))));
+            PeakTorque = Math.Max(PeakTorque, Math.Max(Math.Abs(startingTorque), Math.Abs(MotorTorque)));
+            travel += Math.Abs(angle - Angle);
+            torqueIntegral += (Math.Abs(startingTorque) + Math.Abs(MotorTorque)) * .5 * elapsed;
             Angle = angle;
             Speed = speed;
             Time += elapsed;
         }
 
-        internal void Block(string status) { Speed = 0; Status = status; }
+        private static double ToRpm(double speed) => speed * 60 / (2 * Math.PI);
+
+        internal void Block(string status) {
+            Speed = 0;
+            MotorTorque = settings.StallTorque * settings.Drive;
+            PeakTorque = Math.Max(PeakTorque, Math.Abs(MotorTorque));
+            Status = status;
+        }
     }
 }

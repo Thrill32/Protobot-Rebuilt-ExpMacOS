@@ -9,19 +9,21 @@ namespace Protobot.Simulation {
     internal sealed class DynamicsPanel {
         private readonly SimulationTool tool;
         private readonly RectTransform panel, parameters, run;
-        private readonly Text feedback, result, assumptions, bodyLabel;
-        private readonly Button play, apply, setPose, cartridge;
-        private readonly InputField stall, rpm, drive, defaultMass, gravity, dry, viscous, external, wormFriction;
+        private readonly Text feedback, result, timing, summary, assumptions, bodyLabel, playLabel, rateLabel, copyLabel, interferenceLabel;
+        private readonly Button apply, setPose, cartridge, copy;
+        private readonly RectTransform progress;
+        private readonly InputField stall, rpm, drive, defaultMass, gravity, dry, viscous, external, wormFriction, duration;
         private readonly InputField mass, inertiaX, inertiaY, inertiaZ;
         private int bodyIndex;
+        private bool checkInterference = true;
         private readonly int[] cartridges = { 100, 200, 600 };
         private int cartridgeIndex = 1;
         private MechanismSimulation defaultsFor;
 
         internal DynamicsPanel(SimulationTool tool, RectTransform parent) {
             this.tool = tool;
-            panel = Rect("Dynamics", parent, Vector2.up, Vector2.up, new Vector2(0, -65), new Vector2(730, 330));
-            parameters = Rect("Dynamics Parameters", panel, Vector2.up, Vector2.up, Vector2.zero, new Vector2(730, 302));
+            panel = Rect("Dynamics", parent, Vector2.up, Vector2.up, new Vector2(0, -65), new Vector2(730, 354));
+            parameters = Rect("Dynamics Parameters", panel, Vector2.up, Vector2.up, Vector2.zero, new Vector2(730, 354));
             stall = Number(parameters, "Stall torque (N·m)", 14, 0, "");
             rpm = Number(parameters, "No-load speed (rpm)", 190, 0, "");
             drive = Number(parameters, "Command (−1 to 1)", 366, 0, "1");
@@ -39,18 +41,33 @@ namespace Protobot.Simulation {
             inertiaZ = Number(parameters, "Inertia Z (kg·m²)", 542, -168, "");
             cartridge = Button(parameters, "VEX Motor Cartridge", "", 166, -226, 212, CycleCartridge);
             apply = Button(parameters, "Set Part Mass", "Set part mass", 14, -226, 144, ApplyMass);
+            duration = Number(parameters, "Run duration (s)", 387, -213, "5");
             Button(parameters, "Start Dynamics", "Start dynamics", 548, -226, 152, Start);
-            feedback = Label(parameters, "Missing Inputs", "", 13, new Vector2(14, -263), new Vector2(686, 46), false);
+            feedback = Label(parameters, "Missing Inputs", "", 13, new Vector2(14, -267), new Vector2(686, 46), false);
             feedback.horizontalOverflow = HorizontalWrapMode.Wrap;
+            interferenceLabel = Button(parameters, "Dynamics Body Interference", "", 14, -316, 184, () => {
+                checkInterference = !checkInterference;
+                Refresh();
+            }).GetComponentInChildren<Text>();
 
-            run = Rect("Dynamics Playback", panel, Vector2.up, Vector2.up, Vector2.zero, new Vector2(730, 140));
-            play = Button(run, "Play Dynamics", "Play", 14, 0, 80, tool.TogglePlayback);
-            Button(run, "Reset Dynamics", "Reset", 102, 0, 80, tool.ResetMotion);
-            setPose = Button(run, "Set Dynamics Pose", "Set pose", 190, 0, 96, tool.Commit);
-            Button(run, "Cancel Dynamics", "Cancel", 294, 0, 90, tool.Cancel);
-            result = Label(run, "Dynamics State", "", 14, new Vector2(14, -39), new Vector2(686, 35), false);
+            run = Rect("Dynamics Playback", panel, Vector2.up, Vector2.up, Vector2.zero, new Vector2(730, 228));
+            playLabel = Button(run, "Play Dynamics", "Play", 14, 0, 92, tool.TogglePlayback).GetComponentInChildren<Text>();
+            Button(run, "Reset Dynamics", "Reset", 112, 0, 80, tool.ResetMotion);
+            setPose = Button(run, "Set Dynamics Pose", "Set pose", 198, 0, 96, tool.Commit);
+            Button(run, "Cancel Dynamics", "Cancel", 300, 0, 84, tool.Cancel);
+            rateLabel = Button(run, "Dynamics Playback Speed", "", 398, 0, 132, tool.CycleDynamicsRate).GetComponentInChildren<Text>();
+            copy = Button(run, "Copy Dynamics Summary", "Copy summary", 536, 0, 170, CopySummary);
+            copyLabel = copy.GetComponentInChildren<Text>();
+
+            result = Label(run, "Dynamics State", "", 14, new Vector2(14, -37), new Vector2(692, 39), false);
             result.horizontalOverflow = HorizontalWrapMode.Wrap;
-            assumptions = Label(run, "Dynamics Assumptions", "", 13, new Vector2(14, -79), new Vector2(686, 43), false);
+            timing = Label(run, "Dynamics Time", "", 13, new Vector2(14, -76), new Vector2(692, 22), false);
+            var bar = Rect("Run Progress", run, Vector2.up, Vector2.up, new Vector2(14, -101), new Vector2(692, 5));
+            Background(bar, new Color(.23f, .27f, .32f)).raycastTarget = false;
+            progress = Rect("Elapsed", bar, Vector2.up, Vector2.up, Vector2.zero, new Vector2(0, 5));
+            Background(progress, new Color(.18f, .67f, 1)).raycastTarget = false;
+            summary = Label(run, "Dynamics Summary", "", 13, new Vector2(14, -115), new Vector2(692, 60), false);
+            assumptions = Label(run, "Dynamics Assumptions", "", 12, new Vector2(14, -178), new Vector2(692, 40), false);
             assumptions.horizontalOverflow = HorizontalWrapMode.Wrap;
             Open(false);
         }
@@ -65,6 +82,7 @@ namespace Protobot.Simulation {
             if (tool.Current != defaultsFor) {
                 defaultsFor = tool.Current;
                 cartridgeIndex = 1;
+                checkInterference = true;
                 drive.SetTextWithoutNotify("1");
                 stall.SetTextWithoutNotify("");
                 rpm.SetTextWithoutNotify("");
@@ -83,11 +101,40 @@ namespace Protobot.Simulation {
             run.gameObject.SetActive(Running);
             cartridge.gameObject.SetActive(model.HasDynamicsCartridge);
             cartridge.GetComponentInChildren<Text>().text = $"VEX cartridge · {cartridges[cartridgeIndex]} rpm";
+            interferenceLabel.text = checkInterference ? "Body interference on" : "Body interference off";
             apply.interactable = CurrentBody != null;
+            RefreshDisplay();
+        }
+
+        internal void RefreshDisplay() {
+            if (!Visible || !Running) return;
+            var model = tool.Current;
+            double elapsed = model.DynamicsElapsed;
             setPose.interactable = tool.CanSetPose;
-            play.GetComponentInChildren<Text>().text = tool.IsPlaying ? "Pause" : "Play";
-            result.text = $"{model.DynamicsStatus}  ·  {model.DynamicsElapsed:0.00} s  ·  {model.DynamicsSpeedRpm:0.##} rpm  ·  {model.DynamicsMotorTorque:0.####} N·m";
+            copy.interactable = elapsed > 0;
+            playLabel.text = tool.IsPlaying ? "Pause" : elapsed >= tool.DynamicsRunDuration - 1e-8 ? "Run again" :
+                elapsed > 0 ? "Resume" : "Play";
+            rateLabel.text = $"Playback {tool.DynamicsPlaybackRate:0.##}×";
+            if (tool.IsPlaying) copyLabel.text = "Copy summary";
+            result.text = model.DynamicsStatus;
+            timing.text = $"{elapsed:0.00} / {tool.DynamicsRunDuration:0.##} s simulated" +
+                (model.DynamicsBehind ? "  ·  Solving slower than playback speed" : "");
+            progress.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, 692 * Mathf.Clamp01((float)(elapsed / tool.DynamicsRunDuration)));
+            summary.text = Statistics(model, tool.IsPlaying ? "Now" : "Final");
             assumptions.text = model.DynamicsAssumptions;
+        }
+
+        private static string Statistics(MechanismSimulation model, string latest) =>
+            $"Shaft speed (rpm)   {latest} {model.DynamicsSpeedRpm:0.##}    Peak {model.DynamicsPeakRpm:0.##}    Mean |speed| {model.DynamicsMeanRpm:0.##}\n" +
+            $"Motor torque (N·m)   {latest} {model.DynamicsMotorTorque:0.###}    Peak {model.DynamicsPeakTorque:0.###}    Mean |torque| {model.DynamicsMeanTorque:0.###}\n" +
+            $"Net shaft rotation   {model.DynamicsNetDegrees / 360:0.###} turns";
+
+        private void CopySummary() {
+            var model = tool.Current;
+            if (model == null || model.DynamicsElapsed <= 0) return;
+            GUIUtility.systemCopyBuffer = $"Dynamics · {MechanismSimulation.PartLabel(model.Driver)}\n" +
+                $"{model.DynamicsStatus}\n{model.DynamicsElapsed:0.###} s simulated\n{Statistics(model, tool.IsPlaying ? "Now" : "Final")}\n{model.DynamicsAssumptions}";
+            copyLabel.text = "Copied";
         }
 
         private GameObject CurrentBody => tool.Current?.tracks.ElementAtOrDefault(bodyIndex)?.body;
@@ -164,7 +211,12 @@ namespace Protobot.Simulation {
             }
             var settings = new DynamicsSettings(values[0], values[1], values[2], values[3], values[4],
                 values[5], values[6], values[7], new Vector3(0, (float)values[8], 0));
-            if (!tool.BeginDynamics(settings)) feedback.text = tool.Current.DynamicsStatus;
+            if (!Read(duration, out double seconds) || seconds < .1 || seconds > 120) {
+                feedback.text = "Enter a run duration from 0.1 to 120 seconds.";
+                return;
+            }
+            copyLabel.text = "Copy summary";
+            if (!tool.BeginDynamics(settings, seconds, checkInterference)) feedback.text = tool.Current.DynamicsStatus;
             Refresh();
         }
 

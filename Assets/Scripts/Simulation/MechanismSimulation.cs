@@ -384,7 +384,11 @@ namespace Protobot.Simulation {
         }
         private static double PositiveTurn(double degrees) => (degrees % 360 + 360) % 360;
         public void Evaluate(double seconds) {
-            if (WinchStatus != null) return;
+            if (AcceptPose(seconds)) PresentPose();
+        }
+
+        private bool AcceptPose(double seconds) {
+            if (WinchStatus != null) return false;
             bool atStop = false;
             if (linkage != null && !double.IsNaN(seconds) && !double.IsInfinity(seconds)) {
                 double requested = seconds;
@@ -392,22 +396,26 @@ namespace Protobot.Simulation {
                 atStop = requested != seconds;
             }
             if (winch != null) seconds = Math.Max(winch.MinTime, Math.Min(winch.MaxTime, seconds));
-            if (!EvaluateSweep(seconds)) return;
+            if (!EvaluateSweep(seconds)) return false;
             Time = seconds;
             linkage?.Accept();
-
             AcceptContacts();
-            RefreshInputControls();
+            AcceptRopePoses();
             if (atStop) ContactStatus = "Joint against its travel stop";
             else if (acceptedCoordinates == null) ContactStatus = null;
+            return true;
+        }
+
+        private void PresentPose(bool refreshInputs = true) {
+            if (refreshInputs) RefreshInputControls();
             foreach (var track in poseOrder) {
                 if (track.body == null) continue;
-                Pose displacement = Displacement(track, seconds);
+                Pose displacement = Displacement(track, Time);
                 track.body.transform.SetPositionAndRotation(Point(displacement, track.start.position), displacement.rotation * track.start.rotation);
             }
-            AcceptRopePreviews();
+            PresentRopePoses();
             foreach (var (route, first, link, distancePerTurn) in chains)
-                if (route != null) route.SetTravel((float)(RelativeMotion(first, link.frame).Sum(term => Coordinate(term.node, seconds) * term.sign) / 360 * distancePerTurn));
+                if (route != null) route.SetTravel((float)(RelativeMotion(first, link.frame).Sum(term => Coordinate(term.node, Time) * term.sign) / 360 * distancePerTurn));
         }
         private Pose Displacement(Track track, double seconds) => track.nodeIndex >= 0 ? motions[track.nodeIndex] :
             Compose(frames[winchDrum.index], LocalMotion(track.center, track.axis, track.linear,

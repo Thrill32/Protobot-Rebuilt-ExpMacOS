@@ -45,12 +45,14 @@ namespace ProtobotEditorTools {
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
                 Flywheel(tool);
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
+                PacedRun(tool);
+                SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
                 GravityAndFriction();
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
                 Contact();
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
                 Worm();
-                Debug.Log("Dynamics smoke passed: torque-speed flywheel, reflected gravity and inertia, friction stall, inelastic interference, worm backdrive and self-lock, accepted saves, Reset, Cancel and one-step Set Pose.");
+                Debug.Log("Dynamics smoke passed: paced playback and run summary, torque-speed flywheel, reflected gravity and inertia, friction stall, inelastic interference, worm backdrive and self-lock, accepted saves, Reset, Cancel and one-step Set Pose.");
                 EditorApplication.Exit(0);
             }
             catch (Exception ex) { Debug.LogException(ex); EditorApplication.Exit(1); }
@@ -154,6 +156,59 @@ namespace ProtobotEditorTools {
             tool.Cancel();
         }
 
+        private static void PacedRun(SimulationTool tool) {
+            var shaft = Part("SHFT-Normal-2", Vector3.zero);
+            tool.Activate();
+            Require(tool.Begin(shaft), "Could not open the paced Dynamics fixture.");
+            var model = tool.Current;
+            Require(model.SetBodyDynamics(shaft, Body(1, .1)), "Could not set paced fixture mass.");
+            const double duration = .137;
+            Require(tool.BeginDynamics(Settings(stall: 2, rpm: 60, command: -1), duration), model.DynamicsStatus);
+            Require(model.AdvanceDynamicsFrame(.25, duration), "One late render frame finished the entire run.");
+            Require(model.DynamicsElapsed > 0 && model.DynamicsElapsed <= 8.0 / 240 + 1e-9 && model.DynamicsBehind,
+                "A late render frame exceeded the physics work limit.");
+            Near(Quaternion.Angle(shaft.transform.rotation, Quaternion.AngleAxis((float)model.DynamicsNetDegrees, Vector3.forward)),
+                0, .1, "batch presented the last valid simulated pose");
+            int frames = 1;
+            while (model.AdvanceDynamicsFrame(.016, duration) && ++frames < 100) { }
+            Require(frames > 1 && model.DynamicsStatus == "Run complete", "The bounded run did not finish.");
+            Near(model.DynamicsElapsed, duration, 1e-8, "end of the requested simulated duration");
+            Require(model.DynamicsNetDegrees < 0 && model.DynamicsSpeedRpm < 0 &&
+                model.DynamicsPeakRpm >= -model.DynamicsSpeedRpm && model.DynamicsMeanRpm > 0 &&
+                model.DynamicsMeanRpm < model.DynamicsPeakRpm, "Reverse run speed statistics did not reflect the samples.");
+            Near(model.DynamicsPeakTorque, 2, .001, "initial peak torque");
+            Require(model.DynamicsMeanTorque > Math.Abs(model.DynamicsMotorTorque) && model.DynamicsMeanTorque < model.DynamicsPeakTorque,
+                "Torque stats were not sampled across the run.");
+
+            UnityEngine.UI.Button Button(string name) => Object.FindObjectsByType<UnityEngine.UI.Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)
+                .Single(button => button.name == name);
+            var summary = Button("Copy Dynamics Summary");
+            Button("Dynamics Playback Speed").onClick.Invoke();
+            string copiedBefore = GUIUtility.systemCopyBuffer;
+            try {
+                summary.onClick.Invoke();
+                Require(GUIUtility.systemCopyBuffer.Contains("Run complete") && GUIUtility.systemCopyBuffer.Contains("Peak") &&
+                    GUIUtility.systemCopyBuffer.Contains("Net shaft rotation"), "The finished summary was missing from the clipboard.");
+            }
+            finally { GUIUtility.systemCopyBuffer = copiedBefore; }
+            Button("Reset Dynamics").onClick.Invoke();
+            Require(model.DynamicsPeakRpm == 0 && model.DynamicsPeakTorque == 0 && model.DynamicsElapsed == 0 &&
+                !summary.interactable, "Reset retained the previous report.");
+            tool.Cancel();
+
+            // The same shaft with an offset center of mass exercises the fixed-axis
+            // gravity coefficients as well as rotational and translational inertia.
+            model = MechanismSimulation.Create(shaft);
+            Require(model.SetBodyDynamics(shaft, new DynamicsBodyProperties(2, Vector3.right * 10, Vector3.one * .02f)),
+                "Could not configure offset shaft mass.");
+            Require(model.BeginDynamics(Settings(gravity: Vector3.down * 9.80665f), false), model.DynamicsStatus);
+            Require(model.AdvanceDynamics(.025), model.DynamicsStatus);
+            double expected = -2 * 9.80665 * .254 / (.02 + 2 * .254 * .254) * .025 * 60 / (2 * Math.PI);
+            Near(model.DynamicsSpeedRpm, expected, .12, "fixed-axis gravity and inertia");
+            model.ExitDynamics();
+            model.Restore();
+        }
+
         private static void GravityAndFriction() {
             var arm = Part("CCHL-1x2-5", Vector3.zero);
             Hinge(arm);
@@ -184,11 +239,27 @@ namespace ProtobotEditorTools {
             Require(model.SetBodyDynamics(arm, Body(.5, .04)), "Could not set the contact fixture mass.");
             Require(model.BeginDynamics(Settings(applied: 3)), model.DynamicsStatus);
             bool clear = true;
-            for (int i = 0; i < 15 && clear; i++) clear = model.AdvanceDynamics(.1);
-            Require(!clear && model.DynamicsStatus.Contains("contact"), "An accelerating arm passed through its obstacle.");
+            bool refining = false;
+            for (int i = 0; i < 120 && clear; i++) {
+                clear = model.AdvanceDynamicsFrame(.1, 1.5);
+                if (model.DynamicsStatus == "Locating contact…") {
+                    refining = true;
+                    Require(!model.HasConflict && model.DriverDegrees < 45, "Contact search published a rejected pose.");
+                }
+            }
+            Require(refining && !clear && model.DynamicsStatus.StartsWith("At contact"), "Contact was not refined across preview frames.");
+            Require(model.DynamicsPeakRpm > 0 && model.DynamicsSpeedRpm == 0, "The finished run forgot the speed before hitting contact.");
             Require(!model.HasConflict && model.DynamicsSpeedRpm == 0 &&
                 model.DriverDegrees > 30 && model.DriverDegrees < 45, "Contact did not keep the last clear position and stop the arm.");
             model.ExitDynamics();
+            model.Restore();
+            model.SetInterferenceCheck(true);
+            Require(model.BeginDynamics(Settings(applied: 3), checkContacts: false) && !model.ChecksInterference,
+                "The optional Dynamics body-interference setting was ignored.");
+            for (int i = 0; i < 8 && model.DriverDegrees < 50; i++) Require(model.AdvanceDynamics(.1), model.DynamicsStatus);
+            Require(model.DriverDegrees >= 50, "The motor-only run stopped at a body intersection.");
+            model.ExitDynamics();
+            Require(model.ChecksInterference, "Dynamics changed the saved kinematic interference setting.");
             model.Restore();
         }
 
