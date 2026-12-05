@@ -11,12 +11,14 @@ namespace Protobot.Simulation {
         private readonly SimulationTool tool;
         private readonly GameObject canvasObject;
         private readonly CanvasGroup inputGroup;
-        private readonly RectTransform panel, controls, content;
+        private readonly RectTransform panel, actions, body, controls, content;
         private readonly RectTransform interferenceMarker;
         private readonly Text interferenceLabel;
         private readonly Text status, help, clock, playLabel, speedLabel, pawlLabel;
         private readonly Slider timeline, speed;
         private readonly Button play, reset, commit, ropeRoute, pawl, clutch, clearance, direction;
+        private readonly Button chainRoute;
+        private readonly Button[] actionButtons;
         private readonly List<(MechanismSimulation.Track track, Text text, RectTransform marker)> rows = new();
         private bool updating;
         private readonly Button jointsButton;
@@ -40,61 +42,50 @@ namespace Protobot.Simulation {
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1600, 900);
             scaler.matchWidthOrHeight = .5f;
-            panel = Rect("Simulation Panel", canvasObject.transform, new Vector2(.5f, 0), new Vector2(.5f, 0), new Vector2(0, 64), new Vector2(730, 70));
+            panel = Rect("Simulation Panel", canvasObject.transform, new Vector2(.5f, 0), new Vector2(.5f, 0), new Vector2(0, 64), new Vector2(730, 96));
             Background(panel, new Color(.055f, .065f, .08f, .97f));
             status = Label(panel, "Status", "", 14, new Vector2(14, -8), new Vector2(-28, 24));
-            help = Label(panel, "Help", "", 12, new Vector2(14, -33), new Vector2(-28, 22));
+            status.horizontalOverflow = HorizontalWrapMode.Wrap;
+            help = Label(panel, "Help", "", 12, new Vector2(14, -36), new Vector2(-28, 28));
             help.horizontalOverflow = HorizontalWrapMode.Wrap;
-            ropeRoute = Button(panel, "Rope Route", "Rope route…", -128, -33, 114, tool.EditRopeRoute);
-            jointsButton = Button(panel, "Edit Joints", "Joints…", -220, -33, 84, tool.ToggleJoints);
-            var jointsRect = (RectTransform)jointsButton.transform;
-            jointsRect.anchorMin = jointsRect.anchorMax = Vector2.one;
-            jointsRect.anchoredPosition = new Vector2(-220, -33);
-            Joints = new JointPanel(tool, panel);
-            InputPositions = new SimulationInputPanel(tool, panel);
-            RopeMaterial = new RopeMaterialPanel(tool, panel);
-            Dynamics = new DynamicsPanel(tool, panel);
-            dynamicsButton = Button(panel, "Kinematics or Dynamics", "Dynamics…", -400, -33, 84, tool.ToggleDynamicsPanel);
-            var dynamicsRect = (RectTransform)dynamicsButton.transform;
-            dynamicsRect.anchorMin = dynamicsRect.anchorMax = Vector2.one;
-            dynamicsRect.anchoredPosition = new Vector2(-400, -33);
-            inputButton = Button(panel, "Additional Inputs", "Inputs…", -310, -33, 84, tool.ToggleInputPositions);
-            var inputRect = (RectTransform)inputButton.transform;
-            inputRect.anchorMin = inputRect.anchorMax = Vector2.one;
-            inputRect.anchoredPosition = new Vector2(-310, -33);
-            var ropeRect = (RectTransform)ropeRoute.transform;
-            ropeRect.anchorMin = ropeRect.anchorMax = Vector2.one;
-            ropeRect.anchoredPosition = new Vector2(-128, -33);
-            pawl = Button(panel, "Winch Pawl", "Pawl engaged", -438, -33, 122, tool.TogglePawl);
-            var pawlRect = (RectTransform)pawl.transform;
-            pawlRect.anchorMin = pawlRect.anchorMax = Vector2.one;
-            pawlRect.anchoredPosition = new Vector2(-438, -33);
+            help.color = new Color(.77f, .82f, .88f);
+            actions = Rect("Mechanism Actions", panel, Vector2.up, Vector2.up, Vector2.zero, Vector2.zero);
+            jointsButton = Button(actions, "Edit Joints", "Joints…", 0, 0, 86, tool.ToggleJoints);
+            inputButton = Button(actions, "Additional Inputs", "Inputs…", 0, 0, 88, tool.ToggleInputPositions);
+            dynamicsButton = Button(actions, "Kinematics or Dynamics", "Dynamics…", 0, 0, 90, tool.ToggleDynamicsPanel);
+            ropeRoute = Button(actions, "Rope Route", "Rope route…", 0, 0, 102, tool.EditRopeRoute);
+            chainRoute = Button(actions, "Chain Route", "Chain route…", 0, 0, 102, tool.EditChainRoute);
+            ropeMaterialButton = Button(actions, "Rope Material Settings", "Rope material…", 0, 0, 108, tool.ToggleRopeMaterial);
+            pawl = Button(actions, "Winch Pawl", "Pawl engaged", 0, 0, 116, tool.TogglePawl);
             pawlLabel = pawl.GetComponentInChildren<Text>();
-            clutch = Button(panel, "Clutch", "Engage clutch", -348, -33, 122, tool.ToggleClutch);
-            var clutchRect = (RectTransform)clutch.transform;
-            clutchRect.anchorMin = clutchRect.anchorMax = Vector2.one;
-            clutchRect.anchoredPosition = new Vector2(-348, -33);
-            controls = Rect("Animation", panel, new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, -62), new Vector2(730, 210));
-            play = Button(controls, "Play Pause", "Play", 14, 0, 66, tool.TogglePlayback);
+            clutch = Button(actions, "Clutch", "Engage clutch", 0, 0, 116, tool.ToggleClutch);
+            clearance = Button(actions, "Check Interference", "Check interference", 0, 0, 126, tool.ToggleInterference);
+            actionButtons = new[] { jointsButton, inputButton, dynamicsButton, ropeRoute, chainRoute, ropeMaterialButton, pawl, clutch, clearance };
+
+            body = Rect("Simulation Content", panel, Vector2.up, Vector2.up, Vector2.zero, Vector2.zero);
+            Joints = new JointPanel(tool, body);
+            InputPositions = new SimulationInputPanel(tool, body);
+            RopeMaterial = new RopeMaterialPanel(tool, body);
+            Dynamics = new DynamicsPanel(tool, body);
+            controls = Rect("Animation", body, Vector2.up, Vector2.up, new Vector2(0, -66), new Vector2(730, 209));
+            play = Button(controls, "Play Pause", "Play", 14, 0, 78, tool.TogglePlayback);
             playLabel = play.GetComponentInChildren<Text>();
-            reset = Button(controls, "Reset", "Reset", 86, 0, 64, tool.ResetMotion);
-            commit = Button(controls, "Set Pose", "Set pose", 156, 0, 78, tool.Commit);
-            Button(controls, "Revert", "Revert", 240, 0, 68, tool.Cancel);
-            direction = Button(controls, "Playback Direction", "Forward", 314, 0, 82, tool.TogglePlaybackDirection);
-            speedLabel = Label(controls, "Speed Label", "1×", 13, new Vector2(404, 0), new Vector2(47, 28), false);
-            speed = Slider(controls, "Speed", new Vector2(451, -9), new Vector2(79, 12), .1f, 4);
+            direction = Button(controls, "Playback Direction", "Forward", 100, 0, 88, tool.TogglePlaybackDirection);
+            reset = Button(controls, "Reset", "Reset", 196, 0, 72, tool.ResetMotion);
+            Button(controls, "Revert", "Cancel", 276, 0, 78, tool.Cancel);
+            commit = Button(controls, "Set Pose", "Set pose", 362, 0, 90, tool.Commit);
+            commit.targetGraphic.color = new Color(.16f, .32f, .46f);
+            speedLabel = Label(controls, "Speed Label", "Speed 1×", 13, new Vector2(506, 0), new Vector2(80, 28), false);
+            speed = Slider(controls, "Speed", new Vector2(600, -8), new Vector2(111, 12), .1f, 4);
             speed.onValueChanged.AddListener(value => { if (!updating) tool.SetSpeed(value); });
-            Button(controls, "Chain Route", "Chain route…", 550, 0, 156, tool.EditChainRoute);
-            clock = Label(controls, "Clock", "", 12, new Vector2(14, -34), new Vector2(-202, 24));
-            ropeMaterialButton = Button(controls, "Rope Material Settings", "Rope material…", 406, -33, 136, tool.ToggleRopeMaterial);
-            clearance = Button(controls, "Check Interference", "Check interference", 548, -33, 158, tool.ToggleInterference);
-            timeline = Slider(controls, "Timeline", new Vector2(14, -66), new Vector2(700, 10), 0, 1);
+            clock = Label(controls, "Clock", "", 12, new Vector2(14, -37), new Vector2(-28, 23));
+            timeline = Slider(controls, "Timeline", new Vector2(14, -67), new Vector2(702, 10), 0, 1);
             timeline.onValueChanged.AddListener(value => {
                 var model = tool.Current;
                 if (!updating && model != null) tool.Seek(model.TimelineStart + value * (model.TimelineEnd - model.TimelineStart));
             });
 
-            var viewport = Rect("Tracks", controls, Vector2.up, Vector2.up, new Vector2(14, -86), new Vector2(700, 112));
+            var viewport = Rect("Tracks", controls, Vector2.up, Vector2.up, new Vector2(14, -87), new Vector2(702, 112));
             Background(viewport, new Color(0, 0, 0, .08f));
             viewport.gameObject.AddComponent<RectMask2D>();
             content = Rect("Track Content", viewport, Vector2.up, Vector2.up, Vector2.zero, new Vector2(700, 0));
@@ -157,63 +148,63 @@ namespace Protobot.Simulation {
             UpdateInterferenceMarker();
             if (!canvasObject.activeSelf) { Joints.SetVisible(false); InputPositions.Open(false); RopeMaterial.Open(false); Dynamics.Open(false); return; }
             inputGroup.interactable = !tool.IsTypingRotation && !tool.IsCommitting;
-            ropeRoute.gameObject.SetActive(CollaborationSession.CanEdit && !Joints.Visible && !Dynamics.Visible);
+            var model = tool.Current;
+            if (model == null) { InputPositions.Open(false); RopeMaterial.Open(false); Dynamics.Open(false); }
+            bool inspecting = Joints.Visible || InputPositions.Visible || RopeMaterial.Visible || Dynamics.Visible;
+            bool animating = tool.AnimationVisible && !inspecting;
+            bool manual = !tool.AnimationVisible && !inspecting;
+            ropeRoute.gameObject.SetActive(CollaborationSession.CanEdit && !inspecting);
+            chainRoute.gameObject.SetActive(CollaborationSession.CanEdit && animating);
             jointsButton.gameObject.SetActive(!Dynamics.Visible);
             jointsButton.interactable = CollaborationSession.CanPreview;
             jointsButton.GetComponentInChildren<Text>().text = Joints.Visible ? "Close joints" : "Joints…";
-            var model = tool.Current;
-            if (model == null) { InputPositions.Open(false); RopeMaterial.Open(false); Dynamics.Open(false); }
             inputButton.gameObject.SetActive((model?.Inputs.Count ?? 0) > 0 && !Joints.Visible && !Dynamics.Visible);
             inputButton.GetComponentInChildren<Text>().text = InputPositions.Visible ? "Close inputs" : "Inputs…";
-            bool dynamicsAvailable = model?.DriverRotates == true && !Joints.Visible && !InputPositions.Visible && !RopeMaterial.Visible;
-            dynamicsButton.gameObject.SetActive(dynamicsAvailable);
-            ((RectTransform)dynamicsButton.transform).anchoredPosition = new Vector2(
-                Dynamics.Visible ? -102 : inputButton.gameObject.activeSelf ? -400 : -310, -33);
+            dynamicsButton.gameObject.SetActive(model?.DriverRotates == true && !Joints.Visible && !InputPositions.Visible && !RopeMaterial.Visible);
             dynamicsButton.GetComponentInChildren<Text>().text = Dynamics.Visible ? "Kinematics" : "Dynamics…";
-            pawl.gameObject.SetActive(model?.HasWinchPawl == true && !Joints.Visible && !Dynamics.Visible);
+            pawl.gameObject.SetActive(model?.HasWinchPawl == true && !inspecting);
             pawlLabel.text = model?.PawlEngaged == true ? "Pawl engaged" : "Pawl disengaged";
-            clutch.gameObject.SetActive(model?.HasClutch == true && !Joints.Visible && !Dynamics.Visible);
+            clutch.gameObject.SetActive(model?.HasClutch == true && !inspecting);
             clutch.GetComponentInChildren<Text>().text = model?.ClutchEngaged == true ? "Release clutch" : "Engage clutch";
-            int contactOffset = inputButton.gameObject.activeSelf ? -438 : -348;
-            if (dynamicsAvailable) contactOffset -= 90;
-            ((RectTransform)pawl.transform).anchoredPosition = new Vector2(contactOffset, -33);
-            ((RectTransform)clutch.transform).anchoredPosition = new Vector2(pawl.gameObject.activeSelf ? contactOffset - 130 : contactOffset, -33);
-            int reservedWidth = inputButton.gameObject.activeSelf ? 320 : 230;
-            if (dynamicsAvailable) reservedWidth += 90;
-            if (pawl.gameObject.activeSelf) reservedWidth += 130;
-            if (clutch.gameObject.activeSelf) reservedWidth += 130;
-            help.rectTransform.sizeDelta = new Vector2(-reservedWidth, 22);
-            float width = Mathf.Clamp(((RectTransform)canvasObject.transform).rect.width - 150, 260, 730);
-            panel.sizeDelta = new Vector2(width, Dynamics.Visible ? Dynamics.Running ? 294 : 420 : Joints.Visible ? 236 : InputPositions.Visible ? 215 : RopeMaterial.Visible ? 196 : tool.AnimationVisible ? 280 : 64);
-            // Scale just the animation interior on narrower windows; the status remains readable.
-            controls.localScale = Vector3.one * Mathf.Min(1, width / 730);
+            ropeMaterialButton.gameObject.SetActive(model?.MaterialRopeCount > 0 && (animating || RopeMaterial.Visible));
+            ropeMaterialButton.GetComponentInChildren<Text>().text = RopeMaterial.Visible ? "Close material" : "Rope material…";
+            clearance.gameObject.SetActive(animating);
+
+            float width = Mathf.Clamp(((RectTransform)canvasObject.transform).rect.width - 36, 240, 730);
+            float bodyTop = LayoutActions(width, manual ? 69 : 37);
+            float bodyHeight = Dynamics.Visible ? Dynamics.Running ? 228 : 354 : Joints.Visible ? 174 :
+                InputPositions.Visible ? 149 : RopeMaterial.Visible ? 123 : animating ? 209 : 0;
+            float scale = width / 730;
+            body.anchoredPosition = new Vector2(0, 66 - bodyTop);
+            controls.localScale = Vector3.one * scale;
+            panel.sizeDelta = new Vector2(width, bodyTop + bodyHeight * scale + 5);
             Joints.Resize(width);
             InputPositions.Resize(width);
             InputPositions.Refresh();
             RopeMaterial.Resize(width);
             RopeMaterial.Refresh();
-            ropeMaterialButton.gameObject.SetActive(model?.MaterialRopeCount > 0);
             Dynamics.Resize(width);
             Dynamics.Refresh();
-            controls.gameObject.SetActive(tool.AnimationVisible && !Joints.Visible && !InputPositions.Visible && !RopeMaterial.Visible && !Dynamics.Visible);
+            controls.gameObject.SetActive(animating);
             status.text = Dynamics.Visible ? $"Dynamics · {MechanismSimulation.PartLabel(model?.Driver)}" :
                 "Simulation · " + tool.Status + (model?.DriverRotates == true
                     ? $" · {model.DriverDegrees:0.##}° relative / {model.GlobalDriverDegrees:0.##}° global" : "");
             if (model?.HasWinch == true && !Dynamics.Visible) status.text += $" · {RopeTravel(model.RopeTravel)}";
-            help.text = Joints.Visible || InputPositions.Visible || RopeMaterial.Visible || Dynamics.Visible ? "" : tool.ControlsText;
+            help.gameObject.SetActive(manual);
+            if (manual) help.text = tool.ControlsText;
             play.interactable = reset.interactable = model != null && !tool.IsCommitting;
             commit.interactable = tool.CanSetPose;
             playLabel.text = tool.IsPlaying ? "Pause" : "Play";
             direction.interactable = model != null && !tool.IsCommitting;
             direction.GetComponentInChildren<Text>().text = tool.ReversePlayback ? "Reverse" : "Forward";
-            speedLabel.text = $"{tool.Speed:0.##}×";
+            speedLabel.text = $"Speed {tool.Speed:0.##}×";
             double start = model?.TimelineStart ?? 0;
             double duration = (model?.TimelineEnd ?? 4) - start;
             double time = model?.Time ?? 0;
             double progress = duration <= 0 ? 0 : model?.HasWinch == true || model?.HasAuthoredJoints == true ? (time - start) / duration : ((time % duration) + duration) % duration / duration;
             timeline.interactable = model != null && duration > 0;
             clearance.interactable = model != null;
-            clearance.GetComponentInChildren<Text>().text = model?.ChecksInterference == true ? "Interference check on" : "Check interference";
+            clearance.GetComponentInChildren<Text>().text = model?.ChecksInterference == true ? "Interference on" : "Check interference";
             clock.text = model == null ? "Select a motor, gear or shaft to animate" : model.HasWinch ?
                 $"Load axis  {model.WinchTravelAxis.ToString("F2")}   ·   {start * 90:0.##}° to {model.TimelineEnd * 90:0.##}°" :
                 $"{time / tool.Speed:0.00}s   /   {duration / tool.Speed:0.##}s {(model.HasFiniteLoop ? "loop" : "window")}    ·    ticks mark complete turns";
@@ -225,6 +216,24 @@ namespace Protobot.Simulation {
                 row.text.text = row.track.linear ? $"{row.track.Label} · {row.track.LinearSpeed * tool.Speed:0.##} in/s" : $"{row.track.Label} · {row.track.Period / tool.Speed:0.##}s / turn";
                 row.marker.anchoredPosition = new Vector2((float)progress * 450, 7);
             }
+        }
+
+        // Keep action labels at full size even when the timeline has to scale down.
+        private float LayoutActions(float width, float top) {
+            const float padding = 14, gap = 8, rowHeight = 36;
+            actions.anchoredPosition = new Vector2(padding, -top);
+            float x = 0, y = 0;
+            foreach (var button in actionButtons) {
+                if (!button.gameObject.activeSelf) continue;
+                var rect = (RectTransform)button.transform;
+                if (x > 0 && x + rect.sizeDelta.x > width - 2 * padding) {
+                    x = 0;
+                    y -= rowHeight;
+                }
+                rect.anchoredPosition = new Vector2(x, y);
+                x += rect.sizeDelta.x + gap;
+            }
+            return top - y + rowHeight + 3;
         }
 
         internal void UpdateInterferenceMarker() {

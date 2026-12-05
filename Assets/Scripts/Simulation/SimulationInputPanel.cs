@@ -10,7 +10,7 @@ namespace Protobot.Simulation {
     internal sealed class SimulationInputPanel {
         private readonly SimulationTool tool;
         private readonly RectTransform panel;
-        private readonly Text label, feedback;
+        private readonly Text label, feedback, primaryLabel;
         private readonly Button previous, next, free, hold, drive, apply;
         private readonly InputField target, primary;
         private readonly Dictionary<string, (MechanismInputMode mode, double position)> draft = new();
@@ -27,7 +27,7 @@ namespace Protobot.Simulation {
             target = Number("Input Target", 228, -35, 124);
             drive = Button(panel, "Drive Input", "Set position", 358, -35, 112, () => Set(MechanismInputMode.Driven));
             apply = Button(panel, "Apply Inputs", "Apply positions", 564, -35, 142, Apply);
-            Label(panel, "Primary label", "Primary target (optional)", 13, new Vector2(14, -67), new Vector2(202, 26), false);
+            primaryLabel = Label(panel, "Primary label", "", 13, new Vector2(14, -67), new Vector2(202, 26), false);
             primary = Number("Primary Target", 228, -67, 124);
             feedback = Label(panel, "Mobility", "", 13, new Vector2(14, -97), new Vector2(692, 44), false);
             feedback.horizontalOverflow = HorizontalWrapMode.Wrap;
@@ -71,7 +71,8 @@ namespace Protobot.Simulation {
             previous.interactable = next.interactable = tool.Current?.Inputs.Count > 1;
             free.interactable = hold.interactable = drive.interactable = target.interactable = input != null;
             label.text = input == null ? "No additional joints in this mechanism" :
-                $"{input.Label}  ·  {input.Mode}  ·  {input.Position:0.###} {(input.Linear ? "in" : "°")}";
+                $"{index + 1}/{tool.Current.Inputs.Count}   {input.Label}  ·  {input.Mode}  ·  {input.Position:0.###} {(input.Linear ? "in" : "°")}";
+            primaryLabel.text = tool.Current?.DriverRotates == true ? "Primary target (°), optional" : "Primary target (in), optional";
             apply.interactable = draft.Count > 0;
             if (input != null) {
                 bool changed = draft.TryGetValue(input.Id, out var requested);

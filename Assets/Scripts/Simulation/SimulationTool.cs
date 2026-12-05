@@ -258,8 +258,9 @@ namespace Protobot.Simulation {
         }
 
         public void TogglePlaybackDirection() {
-            if (simulation == null || simulation.IsDynamics || IsTypingRotation || committing) return;
-            ReversePlayback = !ReversePlayback;
+            if (simulation == null || IsTypingRotation || committing) return;
+            if (simulation.IsDynamics) simulation.ReverseDynamicsCommand();
+            else ReversePlayback = !ReversePlayback;
             panel?.Refresh();
         }
 

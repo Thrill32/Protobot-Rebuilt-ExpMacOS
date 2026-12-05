@@ -9,8 +9,8 @@ namespace Protobot.Simulation {
     internal sealed class DynamicsPanel {
         private readonly SimulationTool tool;
         private readonly RectTransform panel, parameters, run;
-        private readonly Text feedback, result, timing, summary, assumptions, bodyLabel, playLabel, rateLabel, copyLabel, interferenceLabel;
-        private readonly Button apply, setPose, cartridge, copy;
+        private readonly Text feedback, result, timing, summary, assumptions, bodyLabel, playLabel, rateLabel, copyLabel, interferenceLabel, setupDirectionLabel, runDirectionLabel;
+        private readonly Button apply, setPose, cartridge, copy, setupDirection, runDirection;
         private readonly RectTransform progress;
         private readonly InputField stall, rpm, drive, defaultMass, gravity, dry, viscous, external, wormFriction, duration;
         private readonly InputField mass, inertiaX, inertiaY, inertiaZ;
@@ -26,7 +26,10 @@ namespace Protobot.Simulation {
             parameters = Rect("Dynamics Parameters", panel, Vector2.up, Vector2.up, Vector2.zero, new Vector2(730, 354));
             stall = Number(parameters, "Stall torque (N·m)", 14, 0, "");
             rpm = Number(parameters, "No-load speed (rpm)", 190, 0, "");
-            drive = Number(parameters, "Command (−1 to 1)", 366, 0, "1");
+            drive = Number(parameters, "Command (−1 to 1)", 366, 0, "1", 65);
+            setupDirection = Button(parameters, "Dynamics Setup Direction", "Forward", 437, -21, 86, ReverseSetup);
+            setupDirectionLabel = setupDirection.GetComponentInChildren<Text>();
+            drive.onValueChanged.AddListener(_ => RefreshSetupDirection());
             defaultMass = Number(parameters, "Fallback mass per part (kg)", 542, 0, "");
             gravity = Number(parameters, "Gravity Y (m/s²)", 14, -55, "-9.80665");
             dry = Number(parameters, "Dry friction (N·m)", 190, -55, "0");
@@ -51,12 +54,14 @@ namespace Protobot.Simulation {
             }).GetComponentInChildren<Text>();
 
             run = Rect("Dynamics Playback", panel, Vector2.up, Vector2.up, Vector2.zero, new Vector2(730, 228));
-            playLabel = Button(run, "Play Dynamics", "Play", 14, 0, 92, tool.TogglePlayback).GetComponentInChildren<Text>();
-            Button(run, "Reset Dynamics", "Reset", 112, 0, 80, tool.ResetMotion);
-            setPose = Button(run, "Set Dynamics Pose", "Set pose", 198, 0, 96, tool.Commit);
-            Button(run, "Cancel Dynamics", "Cancel", 300, 0, 84, tool.Cancel);
-            rateLabel = Button(run, "Dynamics Playback Speed", "", 398, 0, 132, tool.CycleDynamicsRate).GetComponentInChildren<Text>();
-            copy = Button(run, "Copy Dynamics Summary", "Copy summary", 536, 0, 170, CopySummary);
+            playLabel = Button(run, "Play Dynamics", "Play", 14, 0, 78, tool.TogglePlayback).GetComponentInChildren<Text>();
+            runDirection = Button(run, "Dynamics Direction", "Forward", 100, 0, 88, tool.TogglePlaybackDirection);
+            runDirectionLabel = runDirection.GetComponentInChildren<Text>();
+            Button(run, "Reset Dynamics", "Reset", 196, 0, 72, tool.ResetMotion);
+            Button(run, "Cancel Dynamics", "Cancel", 276, 0, 78, tool.Cancel);
+            setPose = Button(run, "Set Dynamics Pose", "Set pose", 362, 0, 90, tool.Commit);
+            rateLabel = Button(run, "Dynamics Playback Speed", "", 460, 0, 116, tool.CycleDynamicsRate).GetComponentInChildren<Text>();
+            copy = Button(run, "Copy Dynamics Summary", "Copy summary", 584, 0, 132, CopySummary);
             copyLabel = copy.GetComponentInChildren<Text>();
 
             result = Label(run, "Dynamics State", "", 14, new Vector2(14, -37), new Vector2(692, 39), false);
@@ -103,6 +108,7 @@ namespace Protobot.Simulation {
             cartridge.GetComponentInChildren<Text>().text = $"VEX cartridge · {cartridges[cartridgeIndex]} rpm";
             interferenceLabel.text = checkInterference ? "Body interference on" : "Body interference off";
             apply.interactable = CurrentBody != null;
+            if (!Running) RefreshSetupDirection();
             RefreshDisplay();
         }
 
@@ -114,6 +120,8 @@ namespace Protobot.Simulation {
             copy.interactable = elapsed > 0;
             playLabel.text = tool.IsPlaying ? "Pause" : elapsed >= tool.DynamicsRunDuration - 1e-8 ? "Run again" :
                 elapsed > 0 ? "Resume" : "Play";
+            runDirection.interactable = model.CanReverseDynamics;
+            runDirectionLabel.text = DirectionLabel(model.DynamicsCommand);
             rateLabel.text = $"Playback {tool.DynamicsPlaybackRate:0.##}×";
             if (tool.IsPlaying) copyLabel.text = "Copy summary";
             result.text = model.DynamicsStatus;
@@ -187,6 +195,20 @@ namespace Protobot.Simulation {
         private static void Put(InputField field, double value) =>
             field.SetTextWithoutNotify(value.ToString("G7", CultureInfo.InvariantCulture));
 
+        private void ReverseSetup() {
+            if (!Read(drive, out double command) || Math.Abs(command) > 1) return;
+            Put(drive, -command);
+            RefreshSetupDirection();
+        }
+
+        private void RefreshSetupDirection() {
+            bool valid = Read(drive, out double command) && Math.Abs(command) <= 1;
+            setupDirection.interactable = valid && command != 0;
+            setupDirectionLabel.text = DirectionLabel(valid ? command : 0);
+        }
+
+        private static string DirectionLabel(double command) => command < 0 ? "Reverse" : command > 0 ? "Forward" : "Motor off";
+
         private void ApplyMass() {
             if (!Read(mass, out double kg) || !Read(inertiaX, out double x) || !Read(inertiaY, out double y) || !Read(inertiaZ, out double z)) {
                 feedback.text = "Enter a positive mass and three positive principal inertias.";
@@ -223,12 +245,12 @@ namespace Protobot.Simulation {
         private static bool Read(InputField input, out double result) =>
             double.TryParse(input.text, NumberStyles.Float, CultureInfo.InvariantCulture, out result) && double.IsFinite(result);
 
-        private static InputField Number(Transform parent, string name, int x, int y, string initial) {
+        private static InputField Number(Transform parent, string name, int x, int y, string initial, int width = 157) {
             Label(parent, name + " label", name, 12, new Vector2(x, y), new Vector2(170, 21), false);
-            var rect = Rect(name, parent, Vector2.up, Vector2.up, new Vector2(x, y - 21), new Vector2(157, 28));
+            var rect = Rect(name, parent, Vector2.up, Vector2.up, new Vector2(x, y - 21), new Vector2(width, 28));
             var input = rect.gameObject.AddComponent<InputField>();
             input.targetGraphic = Background(rect, new Color(.15f, .19f, .24f));
-            input.textComponent = Label(rect, "Value", "", 13, new Vector2(8, 0), new Vector2(141, 28), false);
+            input.textComponent = Label(rect, "Value", "", 13, new Vector2(8, 0), new Vector2(width - 16, 28), false);
             input.contentType = InputField.ContentType.Standard;
             input.characterLimit = 32;
             input.SetTextWithoutNotify(initial);

@@ -86,8 +86,15 @@ namespace ProtobotEditorTools {
                     System.Reflection.BindingFlags.NonPublic).Invoke(tool, null);
                 var fields = Object.FindObjectsByType<UnityEngine.UI.InputField>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
                 Require(fields.Single(field => field.name == "No-load speed (rpm)").text == "200", "The Dynamics panel did not preload the motor speed.");
-                Object.FindObjectsByType<UnityEngine.UI.Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)
-                    .Single(button => button.name == "Start Dynamics").onClick.Invoke();
+                var command = fields.Single(field => field.name == "Command (−1 to 1)");
+                command.text = ".4";
+                var direction = Button("Dynamics Setup Direction");
+                direction.onClick.Invoke();
+                Require(command.text == "-0.4" && ButtonText(direction) == "Reverse", "Setup reverse did not keep the configured command strength.");
+                command.text = "0";
+                Require(!direction.interactable && ButtonText(direction) == "Motor off", "Zero command did not disable reverse.");
+                command.text = "1";
+                Button("Start Dynamics").onClick.Invoke();
                 Require(model.IsDynamics && model.AdvanceDynamics(.25), model.DynamicsStatus ?? "Catalog Dynamics did not start.");
                 Require(model.DynamicsSpeedRpm > 0 && model.DynamicsSpeedRpm < 205, "Unloaded catalog motor speed became unstable.");
                 tool.Cancel();
@@ -164,7 +171,10 @@ namespace ProtobotEditorTools {
             var model = tool.Current;
             Require(model.SetBodyDynamics(shaft, Body(1, .1)), "Could not set paced fixture mass.");
             const double duration = .137;
-            Require(tool.BeginDynamics(Settings(stall: 2, rpm: 60, command: -1), duration), model.DynamicsStatus);
+            Require(tool.BeginDynamics(Settings(stall: 2, rpm: 60, command: 1), duration), model.DynamicsStatus);
+            var direction = Button("Dynamics Direction");
+            direction.onClick.Invoke();
+            Require(ButtonText(direction) == "Reverse", "Dynamics reverse did not update its label.");
             Require(model.AdvanceDynamicsFrame(.25, duration), "One late render frame finished the entire run.");
             Require(model.DynamicsElapsed > 0 && model.DynamicsElapsed <= 8.0 / 240 + 1e-9 && model.DynamicsBehind,
                 "A late render frame exceeded the physics work limit.");
@@ -181,8 +191,6 @@ namespace ProtobotEditorTools {
             Require(model.DynamicsMeanTorque > Math.Abs(model.DynamicsMotorTorque) && model.DynamicsMeanTorque < model.DynamicsPeakTorque,
                 "Torque stats were not sampled across the run.");
 
-            UnityEngine.UI.Button Button(string name) => Object.FindObjectsByType<UnityEngine.UI.Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)
-                .Single(button => button.name == name);
             var summary = Button("Copy Dynamics Summary");
             Button("Dynamics Playback Speed").onClick.Invoke();
             string copiedBefore = GUIUtility.systemCopyBuffer;
@@ -194,7 +202,16 @@ namespace ProtobotEditorTools {
             finally { GUIUtility.systemCopyBuffer = copiedBefore; }
             Button("Reset Dynamics").onClick.Invoke();
             Require(model.DynamicsPeakRpm == 0 && model.DynamicsPeakTorque == 0 && model.DynamicsElapsed == 0 &&
-                !summary.interactable, "Reset retained the previous report.");
+                !summary.interactable && ButtonText(direction) == "Reverse", "Reset kept the previous report or lost the chosen direction.");
+            Require(model.AdvanceDynamics(.12), model.DynamicsStatus);
+            tool.TogglePlayback();
+            double elapsed = model.DynamicsElapsed, previousSpeed = model.DynamicsSpeedRpm, previousAngle = model.DynamicsNetDegrees;
+            direction.onClick.Invoke();
+            Require(tool.IsPlaying && ButtonText(direction) == "Forward" && model.DynamicsElapsed == elapsed &&
+                model.DynamicsSpeedRpm == previousSpeed && model.DynamicsNetDegrees == previousAngle, "Changing direction jumped the live run.");
+            Require(model.AdvanceDynamics(.0042) && model.DynamicsMotorTorque > 0 && model.DynamicsSpeedRpm < 0 &&
+                model.DynamicsSpeedRpm > previousSpeed, "Switching the motor command did not brake the shaft under inertia.");
+            Require(model.AdvanceDynamics(.4) && model.DynamicsSpeedRpm > 0, "The shaft did not reverse after braking.");
             tool.Cancel();
 
             // The same shaft with an offset center of mass exercises the fixed-axis
@@ -324,6 +341,9 @@ namespace ProtobotEditorTools {
 
         private static DynamicsBodyProperties Body(double mass, double inertia) => new(mass, Vector3.zero, Vector3.one * (float)inertia);
         private static GameObject Part(string id, Vector3 pos) => PartsManager.GeneratePart(id, pos, Quaternion.identity);
+        private static UnityEngine.UI.Button Button(string name) => Object.FindObjectsByType<UnityEngine.UI.Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)
+            .Single(button => button.name == name);
+        private static string ButtonText(UnityEngine.UI.Button button) => button.GetComponentInChildren<UnityEngine.UI.Text>().text;
         private static void Near(double actual, double expected, double tolerance, string label) =>
             Require(Math.Abs(actual - expected) <= tolerance, $"{label}: expected {expected:g5}, saw {actual:g5}");
         private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }

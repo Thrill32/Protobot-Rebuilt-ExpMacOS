@@ -66,19 +66,24 @@ namespace Protobot.Simulation {
         internal double MotorTorque { get; private set; }
         internal string Status { get; private set; }
 
-        internal DriveDynamics(DynamicsSettings settings, double angle) {
+        internal double Command { get; private set; }
+
+        internal DriveDynamics(DynamicsSettings settings, double angle, double command) {
             this.settings = settings;
             startingAngle = Angle = angle;
+            Command = command;
         }
+
+        internal void ReverseCommand() => Command = -Command;
 
         internal (double angle, double speed) Predict(double dt, double inertia, double gravityTorque,
             double inertiaGradient, double wormThreshold, bool directWormDrive) {
             // An unpowered motor is open circuit. A powered DC motor follows the
             // linear stall/free-speed pair and develops braking torque above its no-load speed.
             double noLoad = settings.FreeSpeedRpm * 2 * Math.PI / 60;
-            bool powered = settings.Drive != 0 && settings.StallTorque > 0;
+            bool powered = Command != 0 && settings.StallTorque > 0;
             double motorSlope = powered ? settings.StallTorque / noLoad : 0;
-            double commandedTorque = settings.StallTorque * settings.Drive;
+            double commandedTorque = settings.StallTorque * Command;
             startingTorque = MotorTorque = MotorAt(Speed);
 
             double MotorAt(double speed) => powered
@@ -129,7 +134,7 @@ namespace Protobot.Simulation {
 
         internal void Block(string status) {
             Speed = 0;
-            MotorTorque = settings.StallTorque * settings.Drive;
+            MotorTorque = settings.StallTorque * Command;
             PeakTorque = Math.Max(PeakTorque, Math.Abs(MotorTorque));
             Status = status;
         }

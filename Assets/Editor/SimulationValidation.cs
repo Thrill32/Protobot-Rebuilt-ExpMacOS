@@ -200,6 +200,7 @@ namespace ProtobotEditorTools {
             Near(saved.GetPos(), initial[gearA.gameObject].position, "Save captured a transient position");
             Near(saved.GetRot(), initial[gearA.gameObject].rotation, "Save captured a transient rotation");
             tool.Activate(); Require(tool.AnimationVisible, "Second 5 did not open the animation controls.");
+            CheckAnimationLayout(tool);
             tool.TogglePlayback(); Require(tool.IsPlaying, "Play failed");
             tool.TogglePlayback(); Require(!tool.IsPlaying, "Pause failed");
             var direction = Object.FindObjectsByType<UnityEngine.UI.Button>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)
@@ -512,6 +513,24 @@ namespace ProtobotEditorTools {
         private static void Complete() { foreach (var obj in temporary.Where(o => o != null)) obj.transform.DOComplete(); }
         private static void Point(Vector2 position) { InputSystem.QueueStateEvent(Mouse.current, new MouseState { position = position }); InputSystem.Update(); }
         private static void Keys(params UnityEngine.InputSystem.Key[] keys) { InputSystem.QueueStateEvent(Keyboard.current, new KeyboardState(keys)); InputSystem.Update(); }
+        private static void CheckAnimationLayout(SimulationTool tool) {
+            var panel = Get<object>(tool, "panel");
+            var actions = Get<RectTransform>(panel, "actions");
+            var buttons = actions.GetComponentsInChildren<Button>().Select(button => (RectTransform)button.transform).ToArray();
+            var routes = buttons.Where(button => button.name is "Rope Route" or "Chain Route").ToArray();
+            Require(routes.Length == 2 && routes[0].anchoredPosition.y == routes[1].anchoredPosition.y, "The route actions are not on the same row.");
+            const float narrowWidth = 360;
+            Invoke(panel, "LayoutActions", narrowWidth, 37f);
+            Require(buttons.Select(button => button.anchoredPosition.y).Distinct().Count() > 1, "Narrow controls did not wrap.");
+            foreach (var button in buttons) {
+                float right = button.anchoredPosition.x + button.rect.width;
+                Require(right <= narrowWidth - 28, $"{button.name} exceeded the narrow action row.");
+                Require(buttons.Where(next => next.anchoredPosition.y == button.anchoredPosition.y && next.anchoredPosition.x > button.anchoredPosition.x)
+                    .All(next => next.anchoredPosition.x >= right + 8), $"{button.name} overlapped another action.");
+            }
+            tool.SetSpeed(tool.Speed);
+        }
+
         private static T Get<T>(object obj, string field) => (T)obj.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance).GetValue(obj);
         private static void Set(object obj, string field, object value) => obj.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance).SetValue(obj, value);
         private static object Invoke(object obj, string method, params object[] args) => obj.GetType().GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance).Invoke(obj, args);

@@ -38,6 +38,8 @@ namespace Protobot.Simulation {
         private double wormThreshold, dynamicsRemainder;
         private bool priorInterference, inputOnWorm;
         public bool IsDynamics => dynamics != null;
+        internal double DynamicsCommand => dynamics?.Command ?? 0;
+        internal bool CanReverseDynamics => IsDynamics && dynamicSettings.StallTorque > 0 && DynamicsCommand != 0 && !ResolvingDynamicsContact;
         public double DynamicsElapsed => dynamics?.Time ?? 0;
         public double DynamicsSpeedRpm => (dynamics?.Speed ?? 0) * 60 / (2 * Math.PI);
         public double DynamicsMotorTorque => dynamics?.MotorTorque ?? 0;
@@ -144,13 +146,13 @@ namespace Protobot.Simulation {
             priorInterference = ChecksInterference;
             if (checkContacts != priorInterference) SetInterferenceCheck(checkContacts);
             if (HasConflict) { DynamicsStatus = ConflictStatus; return false; }
-            RestartDynamics();
+            RestartDynamics(settings.Drive);
             return true;
         }
 
-        private void RestartDynamics() {
+        private void RestartDynamics(double command) {
             ClearInterferenceMarker();
-            dynamics = new DriveDynamics(dynamicSettings, Time * RadiansPerSimulationSecond);
+            dynamics = new DriveDynamics(dynamicSettings, Time * RadiansPerSimulationSecond, command);
             dynamicsRemainder = 0;
             dynamicsContact = null;
             dynamicsPoseChanged = haveCenter = haveMass = DynamicsBehind = false;
@@ -161,7 +163,11 @@ namespace Protobot.Simulation {
             if (!IsDynamics) return;
             Restore(preserveInputs: true);
             Evaluate(0);
-            RestartDynamics();
+            RestartDynamics(DynamicsCommand);
+        }
+
+        internal void ReverseDynamicsCommand() {
+            if (CanReverseDynamics) dynamics.ReverseCommand();
         }
 
         internal void PauseDynamics() {
