@@ -16,6 +16,7 @@ namespace Protobot.Simulation {
         private sealed class DynamicsContact {
             public double clearAngle, blockedAngle, step;
             public string reason;
+            public InterferenceLocation? marker;
             public int remaining = 14;
         }
         private sealed class MassSample {
@@ -148,6 +149,7 @@ namespace Protobot.Simulation {
         }
 
         private void RestartDynamics() {
+            ClearInterferenceMarker();
             dynamics = new DriveDynamics(dynamicSettings, Time * RadiansPerSimulationSecond);
             dynamicsRemainder = 0;
             dynamicsContact = null;
@@ -168,6 +170,7 @@ namespace Protobot.Simulation {
         }
 
         public void ExitDynamics() {
+            ClearInterferenceMarker();
             if (IsDynamics && priorInterference != ChecksInterference) SetInterferenceCheck(priorInterference);
             dynamics = null;
             dynamicsContact = null;
@@ -234,8 +237,9 @@ namespace Protobot.Simulation {
                 // Refine only the last integration step. Each probe can yield to
                 // the next rendered frame without publishing an invalid pose.
                 dynamicsContact = new DynamicsContact {
-                    clearAngle = current, blockedAngle = prediction.angle, step = step, reason = ConflictStatus
+                    clearAngle = current, blockedAngle = prediction.angle, step = step, reason = ConflictStatus, marker = InterferenceMarker
                 };
+                ClearInterferenceMarker();
                 ConflictStatus = null;
                 DynamicsStatus = "Locating contact…";
                 return true;
@@ -256,12 +260,17 @@ namespace Protobot.Simulation {
             var contact = dynamicsContact;
             if (contact.remaining-- > 0 && Math.Abs(contact.clearAngle - contact.blockedAngle) > .00001) {
                 double middle = (contact.clearAngle + contact.blockedAngle) * .5;
-                if (EvaluateSweep(middle / RadiansPerSimulationSecond)) contact.clearAngle = middle;
+                if (EvaluateSweep(middle / RadiansPerSimulationSecond, locateInterference: false)) contact.clearAngle = middle;
                 else contact.blockedAngle = middle;
                 ConflictStatus = null;
                 return true;
             }
+            if (contact.marker.HasValue) {
+                EvaluateSweep(contact.blockedAngle / RadiansPerSimulationSecond);
+                contact.marker = InterferenceMarker ?? contact.marker;
+            }
             if (contact.clearAngle != dynamics.Angle) AcceptDynamicsPose(contact.clearAngle);
+            InterferenceMarker = contact.marker;
             ConflictStatus = null;
             dynamics.Accept(Time * RadiansPerSimulationSecond, 0, contact.step);
             dynamics.Block("At contact");

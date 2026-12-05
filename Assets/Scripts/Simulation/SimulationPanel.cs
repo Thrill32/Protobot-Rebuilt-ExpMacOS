@@ -12,6 +12,8 @@ namespace Protobot.Simulation {
         private readonly GameObject canvasObject;
         private readonly CanvasGroup inputGroup;
         private readonly RectTransform panel, controls, content;
+        private readonly RectTransform interferenceMarker;
+        private readonly Text interferenceLabel;
         private readonly Text status, help, clock, playLabel, speedLabel, pawlLabel;
         private readonly Slider timeline, speed;
         private readonly Button play, reset, commit, ropeRoute, pawl, clutch, clearance, direction;
@@ -98,6 +100,23 @@ namespace Protobot.Simulation {
             content = Rect("Track Content", viewport, Vector2.up, Vector2.up, Vector2.zero, new Vector2(700, 0));
             var scroll = viewport.gameObject.AddComponent<ScrollRect>();
             scroll.viewport = viewport; scroll.content = content; scroll.horizontal = false; scroll.movementType = ScrollRect.MovementType.Clamped;
+
+            var center = new Vector2(.5f, .5f);
+            interferenceMarker = Rect("Interference Marker", canvasObject.transform, center, center, Vector2.zero, Vector2.zero);
+            var markerColor = new Color(1f, .43f, .23f);
+            void Tick(Vector2 position, Vector2 size) {
+                var image = Background(Rect("Reticle", interferenceMarker, center, center, position, size), markerColor);
+                image.raycastTarget = false;
+                image.gameObject.AddComponent<Outline>().effectDistance = new Vector2(1, -1);
+            }
+            Tick(new Vector2(-9, 0), new Vector2(8, 2));
+            Tick(new Vector2(9, 0), new Vector2(8, 2));
+            Tick(new Vector2(0, -9), new Vector2(2, 8));
+            Tick(new Vector2(0, 9), new Vector2(2, 8));
+            Tick(Vector2.zero, new Vector2(3, 3));
+            interferenceLabel = Label(interferenceMarker, "Location Label", "", 14, new Vector2(17, 11), new Vector2(152, 22), false);
+            interferenceLabel.gameObject.AddComponent<Outline>().effectDistance = new Vector2(1, -1);
+            interferenceMarker.gameObject.SetActive(false);
             canvasObject.SetActive(false);
         }
 
@@ -135,6 +154,7 @@ namespace Protobot.Simulation {
         public void Refresh() {
             if (canvasObject == null) return;
             canvasObject.SetActive(SimulationTool.IsActive);
+            UpdateInterferenceMarker();
             if (!canvasObject.activeSelf) { Joints.SetVisible(false); InputPositions.Open(false); RopeMaterial.Open(false); Dynamics.Open(false); return; }
             inputGroup.interactable = !tool.IsTypingRotation && !tool.IsCommitting;
             ropeRoute.gameObject.SetActive(CollaborationSession.CanEdit && !Joints.Visible && !Dynamics.Visible);
@@ -205,6 +225,27 @@ namespace Protobot.Simulation {
                 row.text.text = row.track.linear ? $"{row.track.Label} · {row.track.LinearSpeed * tool.Speed:0.##} in/s" : $"{row.track.Label} · {row.track.Period / tool.Speed:0.##}s / turn";
                 row.marker.anchoredPosition = new Vector2((float)progress * 450, 7);
             }
+        }
+
+        internal void UpdateInterferenceMarker() {
+            if (canvasObject.activeSelf && tool.Current?.InterferenceMarker is { } location && tool.ViewCamera != null) {
+                var camera = tool.ViewCamera;
+                var point = camera.WorldToScreenPoint(location.Position);
+                var canvasRect = (RectTransform)canvasObject.transform;
+                if (point.z >= camera.nearClipPlane && point.z <= camera.farClipPlane && camera.pixelRect.Contains(point) &&
+                    RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRect, point, null, out var local)) {
+                    interferenceMarker.localPosition = local;
+                    string caption = location.Estimated ? "Estimated interference" : "Interference";
+                    if (interferenceLabel.text != caption) interferenceLabel.text = caption;
+                    bool alignRight = local.x + 169 > canvasRect.rect.xMax;
+                    interferenceLabel.alignment = alignRight ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft;
+                    interferenceLabel.rectTransform.anchoredPosition = new Vector2(alignRight ? -169 : 17,
+                        local.y + 11 > canvasRect.rect.yMax ? -17 : 11);
+                    interferenceMarker.gameObject.SetActive(true);
+                    return;
+                }
+            }
+            if (interferenceMarker.gameObject.activeSelf) interferenceMarker.gameObject.SetActive(false);
         }
 
         private static string RopeTravel(double value) => value == 0 ? "0.00 in rope travel" :

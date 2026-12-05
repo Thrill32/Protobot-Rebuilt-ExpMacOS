@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using DG.Tweening;
 using Protobot;
 using Protobot.Builds;
@@ -10,6 +11,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.UI;
 using Object = UnityEngine.Object;
 
 namespace ProtobotEditorTools {
@@ -44,14 +46,17 @@ namespace ProtobotEditorTools {
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
                 KeyedGuide();
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
-                Clutch(Object.FindFirstObjectByType<SimulationTool>());
+                var tool = Object.FindFirstObjectByType<SimulationTool>();
+                Clutch(tool);
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
-                Sweep(false);
+                Sweep(tool, mesh: false);
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
-                Sweep(true);
+                Sweep(tool, mesh: true);
+                SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
+                Sweep(tool, mesh: false, unreadable: true);
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
                 ClearanceBroadPhase();
-                Debug.Log("Changing-contact smoke passed: keyed slide and torque, rack departure and reverse re-engagement, clutch phase and release, travel stop, swept body interference, accepted save, cancel and single-edit undo/redo.");
+                Debug.Log("Changing-contact smoke passed: keyed slide and torque, rack departure and reverse re-engagement, clutch phase and release, travel stop, swept interference and viewport marker, accepted save, cancel and single-edit undo/redo.");
                 EditorApplication.Exit(0);
             }
             catch (Exception ex) { Debug.LogException(ex); EditorApplication.Exit(1); }
@@ -162,29 +167,104 @@ namespace ProtobotEditorTools {
             SameAngle(output.transform.rotation, Quaternion.AngleAxis(45, Vector3.forward) * baseline.rotation, "redo clutch pose");
         }
 
-        private static void Sweep(bool mesh) {
+        private static void Sweep(SimulationTool tool, bool mesh, bool unreadable = false) {
             var carriage = Part("CCHL-1x2-5", Vector3.zero);
-            var stop = Part("CCHL-1x2-5", Vector3.right);
-            stop.transform.position += new Vector3(0, .028f, .031f);
+            var stop = Part("CCHL-1x2-5", new Vector3(1, .028f, .031f));
             stop.transform.rotation = Quaternion.Euler(20, 9, 12);
+            var otherStop = Part("CCHL-1x2-5", new Vector3(-1, -.021f, -.019f));
+            otherStop.transform.rotation = Quaternion.Euler(-12, 16, 2);
             ProxyBox(carriage, mesh);
-            ProxyBox(stop, mesh);
+            ProxyBox(stop, mesh || unreadable, unreadable);
+            ProxyBox(otherStop, mesh);
             var frame = new Pose(Vector3.zero, Quaternion.Euler(0, 90, 0));
             Require(MechanismJoints.Add(MechanismJointData.At(MechanismJointKind.Slider, null,
                 carriage.GetComponent<SavedObject>(), frame)), "Could not create the collision test slider.");
-            var model = MechanismSimulation.Create(carriage);
-            model.Evaluate(2);
+            tool.SetActive(true);
+            Require(tool.Begin(carriage), "Could not start the collision preview.");
+            tool.ToggleAnimation();
+            var model = tool.Current;
+            tool.Seek(2);
             Require(!model.HasConflict, "The unchecked end pose should be attainable.");
             Near(carriage.transform.position, Vector3.right * 2, "unchecked endpoint");
-            model.Restore();
-            model.SetInterferenceCheck(true);
-            model.Evaluate(2);
-            Require(model.HasConflict && model.ConflictStatus.Contains("Interference"), $"The {(mesh ? "mesh" : "primitive")} sweep missed a collision between clear endpoints.");
-            Near(carriage.transform.position, Vector3.zero, "blocked sweep preserves the previous pose");
-            model.Evaluate(-.5);
-            Require(!model.HasConflict, model.ConflictStatus);
+            tool.ResetMotion();
+
+            var camera = (Camera)typeof(SimulationTool).GetField("refCamera", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(tool);
+            var cameraPose = PoseOf(camera.gameObject);
+            camera.transform.SetPositionAndRotation(Vector3.back * 10, Quaternion.identity);
+            var glyph = GameObject.Find("Simulation Controls").transform.Find("Interference Marker");
+            tool.ToggleInterference();
+            tool.Seek(.25);
+            tool.Seek(2);
+            var first = Collision(model, stop, estimated: unreadable);
+            RequireMarker(glyph, camera, first);
+            Require(glyph.GetComponentsInChildren<Graphic>().All(graphic => !graphic.raycastTarget), "The interference marker captures pointer input.");
+            Near(carriage.transform.position, Vector3.right * .25f, "blocked sweep preserves the previous pose");
+            var saved = SceneBuild.ToBuildData().parts.Single(part => part.connectionId == carriage.GetComponent<SavedObject>().ConnectionId);
+            Near(saved.GetPos(), Vector3.zero, "save during a blocked sweep keeps the accepted pose");
+
+            camera.transform.position += Vector3.up * .35f;
+            typeof(SimulationTool).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(tool, null);
+            RequireMarker(glyph, camera, first);
+            tool.Seek(-2);
+            var second = Collision(model, otherStop);
+            RequireMarker(glyph, camera, second);
+            tool.Seek(-.5);
+            Cleared("clear reverse check");
             Near(carriage.transform.position, Vector3.left * .5f, "reverse away from the obstacle");
-            model.Restore();
+
+            tool.Seek(2);
+            tool.TogglePlayback();
+            Cleared("playback restart");
+            tool.Seek(2);
+            tool.ToggleInterference();
+            Cleared("disabling interference");
+            tool.ToggleInterference();
+            tool.Seek(2);
+            tool.ResetMotion();
+            Cleared("reset");
+            tool.Seek(2);
+            int history = StateSystem.curIndex;
+            tool.Cancel();
+            Cleared("cancel");
+            Require(StateSystem.curIndex == history, "The marker entered pose history.");
+            Near(carriage.transform.position, Vector3.zero, "cancel restores the carriage");
+
+            Require(tool.Begin(carriage), "Could not restart the collision preview.");
+            tool.ToggleInterference();
+            tool.Seek(2);
+            var previous = tool.Current;
+            Require(tool.Begin(carriage) && !previous.InterferenceMarker.HasValue, "Replacing the preview retained its marker.");
+            Require(!glyph.gameObject.activeInHierarchy, "Replacing the preview left the marker visible.");
+            tool.ToggleInterference();
+            tool.Seek(2);
+            RequireMarker(glyph, camera, Collision(tool.Current, stop, estimated: unreadable));
+            tool.SetActive(false);
+            Require(!glyph.gameObject.activeInHierarchy, "Leaving Tool 5 left the marker visible.");
+            camera.transform.SetPositionAndRotation(cameraPose.position, cameraPose.rotation);
+
+            void Cleared(string action) => Require(!model.InterferenceMarker.HasValue && !glyph.gameObject.activeInHierarchy,
+                $"The interference marker survived {action}.");
+        }
+
+        private static MechanismSimulation.InterferenceLocation Collision(MechanismSimulation model, GameObject stop, bool estimated = false) {
+            Require(model.HasConflict && model.ConflictStatus.Contains("Interference"), "The sweep missed interference between clear endpoints.");
+            Require(model.InterferenceMarker is { } && model.InterferenceMarker.Value.Estimated == estimated,
+                $"The interference marker was missing or its estimated flag differed from {estimated}.");
+            var marker = model.InterferenceMarker.Value;
+            var local = stop.transform.InverseTransformPoint(marker.Position);
+            float extent = Mathf.Max(Mathf.Abs(local.x), Mathf.Abs(local.y), Mathf.Abs(local.z));
+            if (!estimated) Require(Mathf.Abs(extent - .125f) < .002f, $"Marker {local:F4} missed the obstacle surface.");
+            else Require(extent < .16f, $"Estimated marker {local:F4} missed the overlap region.");
+            return marker;
+        }
+
+        internal static void RequireMarker(Transform glyph, Camera camera, MechanismSimulation.InterferenceLocation location) {
+            Require(glyph.gameObject.activeInHierarchy, "The interference marker is hidden.");
+            var expected = (Vector2)camera.WorldToScreenPoint(location.Position);
+            var actual = RectTransformUtility.WorldToScreenPoint(null, glyph.position);
+            Require(Vector2.Distance(expected, actual) < 1, $"The marker is at {actual}, expected {expected}.");
+            Require(glyph.GetComponentInChildren<Text>().text == (location.Estimated ? "Estimated interference" : "Interference"),
+                "The interference marker label does not reflect its accuracy.");
         }
 
         private static void ClearanceBroadPhase() {
@@ -220,10 +300,12 @@ namespace ProtobotEditorTools {
             return body;
         }
 
-        private static void ProxyBox(GameObject body, bool mesh) {
+        private static void ProxyBox(GameObject body, bool mesh, bool unreadable = false) {
             foreach (var collider in body.GetComponentsInChildren<Collider>()) collider.enabled = false;
             if (!mesh) {
-                body.AddComponent<BoxCollider>().size = Vector3.one * .25f;
+                var box = body.AddComponent<BoxCollider>();
+                box.center = Vector3.zero;
+                box.size = Vector3.one * .25f;
                 return;
             }
             var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -232,7 +314,12 @@ namespace ProtobotEditorTools {
             var colliderBody = new GameObject("Clearance fixture body");
             colliderBody.transform.SetParent(body.transform, false);
             colliderBody.transform.localScale = Vector3.one * .25f;
-            colliderBody.AddComponent<MeshCollider>().sharedMesh = shape;
+            var meshCollider = colliderBody.AddComponent<MeshCollider>();
+            if (unreadable) {
+                shape = Object.Instantiate(shape);
+                meshCollider.sharedMesh = shape;
+                shape.UploadMeshData(true);
+            } else meshCollider.sharedMesh = shape;
             cube.SetActive(false);
             Object.Destroy(cube);
         }

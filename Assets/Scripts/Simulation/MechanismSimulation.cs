@@ -424,6 +424,7 @@ namespace Protobot.Simulation {
         public void Restore() => Restore(preserveInputs: false);
 
         private void Restore(bool preserveInputs) {
+            ClearInterferenceMarker();
             foreach (var track in poseOrder)
                 if (track.body != null) track.body.transform.SetPositionAndRotation(track.start.position, track.start.rotation);
             foreach (var (route, _, _, _) in chains)

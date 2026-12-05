@@ -10,7 +10,21 @@ namespace Protobot.Simulation {
         private Dictionary<GameObject, Track> tracksByBody;
         public bool ChecksInterference => interference != null;
 
+        public readonly struct InterferenceLocation {
+            public Vector3 Position { get; }
+            public bool Estimated { get; }
+
+            internal InterferenceLocation(Vector3 position, bool estimated) {
+                Position = position;
+                Estimated = estimated;
+            }
+        }
+
+        public InterferenceLocation? InterferenceMarker { get; private set; }
+        internal void ClearInterferenceMarker() => InterferenceMarker = null;
+
         public void SetInterferenceCheck(bool enabled) {
+            ClearInterferenceMarker();
             if (!enabled) {
                 interference = null;
                 Evaluate(Time);
@@ -46,7 +60,8 @@ namespace Protobot.Simulation {
             Evaluate(Time);
         }
 
-        private bool EvaluateSweep(double target) {
+        private bool EvaluateSweep(double target, bool locateInterference = true) {
+            ClearInterferenceMarker();
             if (interference == null) return EvaluateContacts(target);
             double delta = Math.Abs(target - Time);
             double distance = tracks.Where(track => track.linear).Select(track => delta * Math.Abs(track.LinearSpeed)).DefaultIfEmpty(0).Max();
@@ -59,10 +74,12 @@ namespace Protobot.Simulation {
             int slices = Math.Max(1, (int)Math.Ceiling(subdivisions));
             double sweepPosition = Time;
             Pose Motion(GameObject body) => tracksByBody.TryGetValue(body, out var track) ? Displacement(track, sweepPosition) : Identity;
+            Func<GameObject, Pose> displacement = Motion;
             for (int i = 1; i <= slices; i++) {
                 sweepPosition = Time + (target - Time) * (i / (double)slices);
                 if (!EvaluateContacts(sweepPosition)) return false;
-                if (interference.Check(Motion, out string conflict)) continue;
+                if (interference.Check(displacement, locateInterference, out string conflict, out var marker)) continue;
+                InterferenceMarker = marker;
                 ConflictStatus = conflict;
                 return false;
             }

@@ -37,6 +37,12 @@ namespace Protobot.Simulation {
             internal bool inverted;
         }
 
+        private struct Intersection {
+            internal Vector3 meshPoint;
+            internal Vector3 direction;
+            internal float depth;
+        }
+
         private readonly Shape[] shapes;
         private readonly int[] moving;
         private readonly BoundsNode movingTree, stationaryTree;
@@ -74,7 +80,9 @@ namespace Protobot.Simulation {
             return tree;
         }
 
-        internal bool Check(Func<GameObject, Pose> displacement, out string message) {
+        internal bool Check(Func<GameObject, Pose> displacement, bool locate, out string message,
+            out MechanismSimulation.InterferenceLocation? location) {
+            location = null;
             foreach (int index in moving) {
                 var shape = shapes[index];
                 var motion = displacement(shape.body);
@@ -86,9 +94,10 @@ namespace Protobot.Simulation {
             }
             movingTree?.Refit(evaluated);
             foreach (int index in moving) {
-                int other = FindOverlap(index, stationaryTree, movingPair: false);
-                if (other < 0) other = FindOverlap(index, movingTree, movingPair: true);
+                int other = FindOverlap(index, stationaryTree, movingPair: false, out var intersection);
+                if (other < 0) other = FindOverlap(index, movingTree, movingPair: true, out intersection);
                 if (other < 0) continue;
+                if (locate) location = Locate(index, other, intersection);
                 message = $"Interference between {MechanismSimulation.PartLabel(shapes[index].body)} and {MechanismSimulation.PartLabel(shapes[other].body)}.";
                 return false;
             }
@@ -96,11 +105,12 @@ namespace Protobot.Simulation {
             return true;
         }
 
-        private int FindOverlap(int index, BoundsNode tree, bool movingPair) {
+        private int FindOverlap(int index, BoundsNode tree, bool movingPair, out Intersection intersection) {
+            intersection = default;
             if (tree == null || !tree.bounds.Intersects(evaluated[index].bounds)) return -1;
             if (tree.left != null) {
-                int found = FindOverlap(index, tree.left, movingPair);
-                return found >= 0 ? found : FindOverlap(index, tree.right, movingPair);
+                int found = FindOverlap(index, tree.left, movingPair, out intersection);
+                return found >= 0 ? found : FindOverlap(index, tree.right, movingPair, out intersection);
             }
             int other = tree.shape;
             if (movingPair && other <= index || shapes[index].node == shapes[other].node) return -1;
@@ -113,7 +123,7 @@ namespace Protobot.Simulation {
                 second.inverse = second.mesh.inverse;
                 second.inverted = true;
             }
-            return Intersects(index, other, first.pose, second.pose, first.mesh, second.inverse) ? other : -1;
+            return Intersects(index, other, first.pose, second.pose, first.mesh, second.inverse, out intersection) ? other : -1;
         }
 
         private bool StartedOverlapping(int a, int b) {
@@ -123,19 +133,112 @@ namespace Protobot.Simulation {
             var pair = (a, b);
             if (!startingOverlaps.TryGetValue(pair, out bool overlap)) {
                 overlap = Intersects(a, b, first.start, second.start, first.meshToWorld,
-                    first.geometry != null && second.geometry != null ? second.meshToWorld.inverse : default);
+                    first.geometry != null && second.geometry != null ? second.meshToWorld.inverse : default, out _);
                 startingOverlaps.Add(pair, overlap);
             }
             return overlap;
         }
 
-        private bool Intersects(int a, int b, Pose first, Pose second, Matrix4x4 firstMesh, Matrix4x4 secondInverse) {
+        private bool Intersects(int a, int b, Pose first, Pose second, Matrix4x4 firstMesh, Matrix4x4 secondInverse,
+            out Intersection intersection) {
+            intersection = default;
             var shapeA = shapes[a];
             var shapeB = shapes[b];
             if (shapeA.geometry != null && shapeB.geometry != null)
-                return Surface(shapeA.geometry).Crosses(Surface(shapeB.geometry), secondInverse * firstMesh);
+                return Surface(shapeA.geometry).Crosses(Surface(shapeB.geometry), secondInverse * firstMesh, out intersection.meshPoint);
             return Physics.ComputePenetration(shapeA.collider, first.position, first.rotation,
-                shapeB.collider, second.position, second.rotation, out _, out float depth) && depth > .001f;
+                shapeB.collider, second.position, second.rotation, out intersection.direction, out intersection.depth) && intersection.depth > .001f;
+        }
+
+        private MechanismSimulation.InterferenceLocation Locate(int a, int b, Intersection intersection) {
+            var first = evaluated[a];
+            var second = evaluated[b];
+            if (shapes[a].geometry != null && shapes[b].geometry != null)
+                return new MechanismSimulation.InterferenceLocation(second.mesh.MultiplyPoint3x4(intersection.meshPoint), estimated: false);
+            if (shapes[a].collider is BoxCollider firstBox && shapes[b].collider is BoxCollider secondBox) {
+                var firstBoxToWorld = BoxToWorld(firstBox, first);
+                var secondBoxToWorld = BoxToWorld(secondBox, second);
+                if (ClipBoxEdges(secondBoxToWorld, firstBoxToWorld.inverse, out var point) ||
+                    ClipBoxEdges(firstBoxToWorld, secondBoxToWorld.inverse, out point))
+                    return new MechanismSimulation.InterferenceLocation(point, estimated: false);
+            }
+
+            // Unity returns a separating vector, not a contact point. Move the
+            // first shape by that vector in the query only, then find opposing
+            // points on the two nearly touching surfaces.
+            var separation = intersection.direction * (intersection.depth + .0001f);
+            var seed = (Vector3.Max(first.bounds.min, second.bounds.min) + Vector3.Min(first.bounds.max, second.bounds.max)) * .5f;
+            var pointOnSecond = seed;
+            for (int i = 0; i < 24; i++) {
+                if (!ClosestPoint(a, first, separation, pointOnSecond, out var pointOnFirst) ||
+                    !ClosestPoint(b, second, Vector3.zero, pointOnFirst, out var candidate)) break;
+                if ((candidate - pointOnFirst).sqrMagnitude <= .002f * .002f)
+                    return new MechanismSimulation.InterferenceLocation(candidate, estimated: false);
+                // For shallow angles, alternating projections can approach the
+                // separated contact slowly. A point on the original overlap is
+                // already a surface witness at the rejected pose.
+                if (ClosestPoint(a, first, Vector3.zero, candidate, out var original) && (candidate - original).sqrMagnitude < 1e-8f)
+                    return new MechanismSimulation.InterferenceLocation(candidate, estimated: false);
+                if ((candidate - pointOnSecond).sqrMagnitude < 1e-10f) break;
+                pointOnSecond = candidate;
+            }
+            return new MechanismSimulation.InterferenceLocation(seed, estimated: true);
+        }
+
+        private static Matrix4x4 BoxToWorld(BoxCollider box, EvaluatedShape shape) => Matrix4x4.TRS(
+            shape.mesh.MultiplyPoint3x4(box.center), shape.pose.rotation, Vector3.Scale(box.size, box.transform.lossyScale));
+
+        // In normalized box space each edge runs from -.5 to .5 along one axis.
+        // Clip the source edges against the target volume and report a point on
+        // the overlapping segment. Try the obstacle's edges first for a stable
+        // marker even when the obstacle is much smaller than the moving body.
+        private static bool ClipBoxEdges(Matrix4x4 sourceToWorld, Matrix4x4 worldToTarget, out Vector3 point) {
+            var toTarget = worldToTarget * sourceToWorld;
+            for (int edgeAxis = 0; edgeAxis < 3; edgeAxis++) {
+                var edge = Vector3.zero;
+                edge[edgeAxis] = 1;
+                for (int corner = 0; corner < 4; corner++) {
+                    var start = Vector3.one * -.5f;
+                    start[(edgeAxis + 1) % 3] += corner & 1;
+                    start[(edgeAxis + 2) % 3] += corner >> 1;
+                    if (ClipToUnitBox(toTarget.MultiplyPoint3x4(start), toTarget.MultiplyVector(edge), out float parameter)) {
+                        point = sourceToWorld.MultiplyPoint3x4(start + parameter * edge);
+                        return true;
+                    }
+                }
+            }
+            point = default;
+            return false;
+        }
+
+        private static bool ClipToUnitBox(Vector3 start, Vector3 span, out float midpoint) {
+            midpoint = 0;
+            float enter = 0, exit = 1;
+            for (int axis = 0; axis < 3; axis++) {
+                if (Mathf.Abs(span[axis]) < 1e-7f) {
+                    if (Mathf.Abs(start[axis]) > .5f) return false;
+                    continue;
+                }
+                float first = (-.5f - start[axis]) / span[axis];
+                float second = (.5f - start[axis]) / span[axis];
+                enter = Mathf.Max(enter, Mathf.Min(first, second));
+                exit = Mathf.Min(exit, Mathf.Max(first, second));
+                if (enter > exit) return false;
+            }
+            midpoint = (enter + exit) * .5f;
+            return true;
+        }
+
+        private bool ClosestPoint(int index, EvaluatedShape shape, Vector3 offset, Vector3 query, out Vector3 point) {
+            var source = shapes[index];
+            if (source.collider is BoxCollider or CapsuleCollider or SphereCollider or MeshCollider { convex: true }) {
+                point = Physics.ClosestPoint(query, source.collider, shape.pose.position + offset, shape.pose.rotation);
+                return true;
+            }
+            if (source.geometry != null)
+                return Surface(source.geometry).ClosestPoint(Matrix4x4.Translate(offset) * shape.mesh, query, out point);
+            point = default;
+            return false;
         }
 
         private MeshSurface Surface(Mesh geometry) {
@@ -204,29 +307,33 @@ namespace Protobot.Simulation {
                 return region;
             }
 
-            internal bool Crosses(MeshSurface other, Matrix4x4 toOther) =>
-                root != null && other.root != null && RegionsCross(root, other.root, other, toOther);
+            internal bool Crosses(MeshSurface other, Matrix4x4 toOther, out Vector3 point) {
+                point = default;
+                return root != null && other.root != null && RegionsCross(root, other.root, other, toOther, out point);
+            }
 
-            private bool RegionsCross(Region a, Region b, MeshSurface other, Matrix4x4 map) {
+            private bool RegionsCross(Region a, Region b, MeshSurface other, Matrix4x4 map, out Vector3 point) {
+                point = default;
                 if (!TransformBounds(map, a.bounds).Intersects(b.bounds)) return false;
                 if (a.left != null && (b.left == null || a.count >= b.count))
-                    return RegionsCross(a.left, b, other, map) || RegionsCross(a.right, b, other, map);
-                if (b.left != null) return RegionsCross(a, b.left, other, map) || RegionsCross(a, b.right, other, map);
+                    return RegionsCross(a.left, b, other, map, out point) || RegionsCross(a.right, b, other, map, out point);
+                if (b.left != null)
+                    return RegionsCross(a, b.left, other, map, out point) || RegionsCross(a, b.right, other, map, out point);
                 for (int i = a.start; i < a.start + a.count; i++) {
-                    var source = triangles[i];
-                    var mapped = new Triangle(map.MultiplyPoint3x4(source.a), map.MultiplyPoint3x4(source.b), map.MultiplyPoint3x4(source.c));
+                    var mapped = TransformTriangle(map, triangles[i]);
                     for (int j = b.start; j < b.start + b.count; j++) {
                         var target = other.triangles[j];
                         if (!mapped.bounds.Intersects(target.bounds)) continue;
-                        if (CrossesInterior(mapped.a, mapped.b, target) || CrossesInterior(mapped.b, mapped.c, target) ||
-                            CrossesInterior(mapped.c, mapped.a, target) || CrossesInterior(target.a, target.b, mapped) ||
-                            CrossesInterior(target.b, target.c, mapped) || CrossesInterior(target.c, target.a, mapped)) return true;
+                        if (CrossesInterior(mapped.a, mapped.b, target, out point) || CrossesInterior(mapped.b, mapped.c, target, out point) ||
+                            CrossesInterior(mapped.c, mapped.a, target, out point) || CrossesInterior(target.a, target.b, mapped, out point) ||
+                            CrossesInterior(target.b, target.c, mapped, out point) || CrossesInterior(target.c, target.a, mapped, out point)) return true;
                     }
                 }
                 return false;
             }
 
-            private static bool CrossesInterior(Vector3 a, Vector3 b, Triangle face) {
+            private static bool CrossesInterior(Vector3 a, Vector3 b, Triangle face, out Vector3 point) {
+                point = default;
                 var line = b - a;
                 var first = face.b - face.a;
                 var second = face.c - face.a;
@@ -239,8 +346,60 @@ namespace Protobot.Simulation {
                 float v = Vector3.Dot(line, normal) / scale;
                 float t = Vector3.Dot(second, normal) / scale;
                 const float margin = .0001f;
-                return t > margin && t < 1 - margin && u > margin && v > margin && u + v < 1 - margin;
+                if (t <= margin || t >= 1 - margin || u <= margin || v <= margin || u + v >= 1 - margin) return false;
+                point = a + t * line;
+                return true;
             }
+
+            internal bool ClosestPoint(Matrix4x4 map, Vector3 query, out Vector3 point) {
+                point = default;
+                if (root == null) return false;
+                float nearest = float.PositiveInfinity;
+                ClosestPoint(root, map, query, ref nearest, ref point);
+                return nearest < float.PositiveInfinity;
+            }
+
+            private void ClosestPoint(Region region, Matrix4x4 map, Vector3 query, ref float nearest, ref Vector3 point) {
+                if (TransformBounds(map, region.bounds).SqrDistance(query) >= nearest) return;
+                if (region.left != null) {
+                    var first = region.left;
+                    var second = region.right;
+                    if (TransformBounds(map, first.bounds).SqrDistance(query) > TransformBounds(map, second.bounds).SqrDistance(query))
+                        (first, second) = (second, first);
+                    ClosestPoint(first, map, query, ref nearest, ref point);
+                    ClosestPoint(second, map, query, ref nearest, ref point);
+                    return;
+                }
+                for (int i = region.start; i < region.start + region.count; i++) {
+                    var candidate = NearestOnTriangle(TransformTriangle(map, triangles[i]), query);
+                    float distance = (candidate - query).sqrMagnitude;
+                    if (distance >= nearest) continue;
+                    nearest = distance;
+                    point = candidate;
+                }
+            }
+
+            private static Vector3 NearestOnTriangle(Triangle triangle, Vector3 query) {
+                var (a, b, c) = (triangle.a, triangle.b, triangle.c);
+                var normal = Vector3.Cross(b - a, c - a).normalized;
+                var projected = query - Vector3.Dot(query - a, normal) * normal;
+                if (normal.sqrMagnitude > 0 && OnLeft(a, b) && OnLeft(b, c) && OnLeft(c, a)) return projected;
+                var ab = NearestOnSegment(a, b, query);
+                var bc = NearestOnSegment(b, c, query);
+                var ca = NearestOnSegment(c, a, query);
+                if ((bc - query).sqrMagnitude < (ab - query).sqrMagnitude) ab = bc;
+                return (ca - query).sqrMagnitude < (ab - query).sqrMagnitude ? ca : ab;
+
+                bool OnLeft(Vector3 start, Vector3 end) => Vector3.Dot(Vector3.Cross(end - start, projected - start), normal) >= 0;
+            }
+
+            private static Vector3 NearestOnSegment(Vector3 start, Vector3 end, Vector3 query) {
+                var span = end - start;
+                return start + span * Mathf.Clamp01(Vector3.Dot(query - start, span) / Mathf.Max(span.sqrMagnitude, 1e-20f));
+            }
+
+            private static Triangle TransformTriangle(Matrix4x4 map, Triangle triangle) => new(
+                map.MultiplyPoint3x4(triangle.a), map.MultiplyPoint3x4(triangle.b), map.MultiplyPoint3x4(triangle.c));
         }
     }
 }

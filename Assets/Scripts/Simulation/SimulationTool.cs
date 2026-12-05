@@ -61,6 +61,7 @@ namespace Protobot.Simulation {
         public bool IsCommitting => committing;
         public bool CanSetPose => simulation != null && !simulation.HasConflict && !simulation.ResolvingDynamicsContact && !IsTypingRotation && !committing && CollaborationSession.CanEdit;
         public float Speed => speed;
+        internal Camera ViewCamera => refCamera;
 
         private void Awake() {
             instance = this;
@@ -230,6 +231,7 @@ namespace Protobot.Simulation {
             if (!active || panel.Joints.Visible || panel.Dynamics.Visible || IsTypingRotation || committing) return;
             animation = !animation;
             playing = false;
+            simulation?.ClearInterferenceMarker();
             lastPointer = Mouse.current != null ? Mouse.current.position.ReadValue() : default;
             beganFrame = Time.frameCount;
             panel.Refresh();
@@ -239,6 +241,7 @@ namespace Protobot.Simulation {
             if (!active || simulation == null || IsTypingRotation || committing || panel.Dynamics.Visible && !simulation.IsDynamics) return;
             animation = true;
             playing = !playing;
+            if (playing) simulation.ClearInterferenceMarker();
             if (simulation.IsDynamics) {
                 if (!playing) simulation.PauseDynamics();
                 else if (simulation.DynamicsElapsed >= DynamicsRunDuration - 1e-8) simulation.ResetDynamics();
@@ -474,11 +477,11 @@ namespace Protobot.Simulation {
             }
             if (!active) return;
             if (simulation != null && !simulation.IsValid) Cancel();
-            if (committing || CollaborationSession.BlocksUIInput || !CollaborationSession.CanPreview) return;
             var mouse = Mouse.current;
-            var keyboard = Keyboard.current;
-            if (RebindAction.Rebinding || KeyboardTransformTool.IsEditingText() || !Application.isFocused || mouse == null) return;
-            ReadInput(mouse, keyboard);
+            if (!committing && !CollaborationSession.BlocksUIInput && CollaborationSession.CanPreview &&
+                !RebindAction.Rebinding && !KeyboardTransformTool.IsEditingText() && Application.isFocused && mouse != null)
+                ReadInput(mouse, Keyboard.current);
+            panel.UpdateInterferenceMarker();
         }
 
         private void ReadInput(Mouse mouse, Keyboard keyboard) {

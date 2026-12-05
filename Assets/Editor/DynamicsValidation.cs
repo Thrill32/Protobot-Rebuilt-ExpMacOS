@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using DG.Tweening;
 using Protobot;
 using Protobot.Builds;
@@ -49,7 +50,7 @@ namespace ProtobotEditorTools {
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
                 GravityAndFriction();
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
-                Contact();
+                Contact(tool);
                 SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
                 Worm();
                 Debug.Log("Dynamics smoke passed: paced playback and run summary, torque-speed flywheel, reflected gravity and inertia, friction stall, inelastic interference, worm backdrive and self-lock, accepted saves, Reset, Cancel and one-step Set Pose.");
@@ -229,28 +230,47 @@ namespace ProtobotEditorTools {
             model.Restore();
         }
 
-        private static void Contact() {
+        private static void Contact(SimulationTool tool) {
             var arm = Part("CCHL-1x2-5", Vector3.right * 2);
             var obstacle = Part("CCHL-1x2-5", new Vector3(1.4142f, 1.4142f, 0));
             Box(arm);
             Box(obstacle);
             Hinge(arm);
-            var model = MechanismSimulation.Create(arm);
+            tool.SetActive(true);
+            Require(tool.Begin(arm), "Could not start the contact preview.");
+            var model = tool.Current;
             Require(model.SetBodyDynamics(arm, Body(.5, .04)), "Could not set the contact fixture mass.");
-            Require(model.BeginDynamics(Settings(applied: 3)), model.DynamicsStatus);
+            Require(tool.BeginDynamics(Settings(applied: 3)), model.DynamicsStatus);
             bool clear = true;
             bool refining = false;
             for (int i = 0; i < 120 && clear; i++) {
                 clear = model.AdvanceDynamicsFrame(.1, 1.5);
                 if (model.DynamicsStatus == "Locating contact…") {
                     refining = true;
-                    Require(!model.HasConflict && model.DriverDegrees < 45, "Contact search published a rejected pose.");
+                    Require(!model.HasConflict && !model.InterferenceMarker.HasValue && model.DriverDegrees < 45,
+                        "Contact search published a provisional contact.");
                 }
             }
             Require(refining && !clear && model.DynamicsStatus.StartsWith("At contact"), "Contact was not refined across preview frames.");
             Require(model.DynamicsPeakRpm > 0 && model.DynamicsSpeedRpm == 0, "The finished run forgot the speed before hitting contact.");
             Require(!model.HasConflict && model.DynamicsSpeedRpm == 0 &&
                 model.DriverDegrees > 30 && model.DriverDegrees < 45, "Contact did not keep the last clear position and stop the arm.");
+            Require(model.InterferenceMarker.HasValue && !model.InterferenceMarker.Value.Estimated, "The refined stop lost its collision point.");
+            var local = obstacle.transform.InverseTransformPoint(model.InterferenceMarker.Value.Position);
+            Near(local.y, -.11, .002, "refined collision point on the approached obstacle face");
+            Require(Math.Abs(local.x) <= .112 && Math.Abs(local.z) <= .112, $"The collision point {local:F4} is outside the obstacle face.");
+            Require(tool.CanSetPose, "The refined collision point blocked confirming the last clear pose.");
+            var camera = (Camera)typeof(SimulationTool).GetField("refCamera", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(tool);
+            var cameraPose = new Pose(camera.transform.position, camera.transform.rotation);
+            camera.transform.SetPositionAndRotation(new Vector3(1, 1, -10), Quaternion.identity);
+            var glyph = GameObject.Find("Simulation Controls").transform.Find("Interference Marker");
+            typeof(SimulationTool).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(tool, null);
+            ChangingContactValidation.RequireMarker(glyph, camera, model.InterferenceMarker.Value);
+            camera.transform.SetPositionAndRotation(cameraPose.position, cameraPose.rotation);
+            tool.TogglePlayback();
+            Require(!model.InterferenceMarker.HasValue && !glyph.gameObject.activeInHierarchy,
+                "Restarting dynamics kept the previous run's marker.");
+            tool.ResetMotion();
             model.ExitDynamics();
             model.Restore();
             model.SetInterferenceCheck(true);
@@ -260,7 +280,7 @@ namespace ProtobotEditorTools {
             Require(model.DriverDegrees >= 50, "The motor-only run stopped at a body intersection.");
             model.ExitDynamics();
             Require(model.ChecksInterference, "Dynamics changed the saved kinematic interference setting.");
-            model.Restore();
+            tool.SetActive(false);
         }
 
         private static void Worm() {
@@ -293,7 +313,9 @@ namespace ProtobotEditorTools {
 
         private static void Box(GameObject body) {
             foreach (var collider in body.GetComponentsInChildren<Collider>()) collider.enabled = false;
-            body.AddComponent<BoxCollider>().size = Vector3.one * .22f;
+            var box = body.AddComponent<BoxCollider>();
+            box.center = Vector3.zero;
+            box.size = Vector3.one * .22f;
         }
 
         private static DynamicsSettings Settings(double stall = 0, double rpm = 0, double command = 0, double dryFriction = 0,
