@@ -22,10 +22,15 @@ namespace Protobot.Simulation {
 
         private readonly Joint[] joints;
         private readonly (int joint, int from, int to, bool reverse)[] tree;
-        private readonly int[] loops, free;
+        private readonly int[] loops, variables;
+        private int[] free;
         private readonly int root, driver;
         private readonly Pose[] poses;
         private double[] accepted, pending;
+        private string[] pendingFree = Array.Empty<string>();
+        internal IReadOnlyList<string> FreeJoints { get; private set; } = Array.Empty<string>();
+        internal IEnumerable<Joint> OtherJoints => variables.Where(i => i != driver).Select(i => joints[i]);
+        internal double Position(string id) => accepted[Array.FindIndex(joints, joint => joint.id == id)];
 
         internal JointKinematics(Joint[] joints, int bodyCount, int root, int driver) {
             this.joints = joints;
@@ -54,47 +59,81 @@ namespace Protobot.Simulation {
             tree = edges.ToArray();
             var used = tree.Select(edge => edge.joint).ToHashSet();
             loops = Enumerable.Range(0, joints.Length).Where(i => !used.Contains(i)).ToArray();
-            free = Enumerable.Range(0, joints.Length).Where(i => i != driver && joints[i].kind != MechanismJointKind.Fixed).ToArray();
+            variables = Enumerable.Range(0, joints.Length).Where(i => joints[i].kind != MechanismJointKind.Fixed).ToArray();
         }
 
         internal double MinimumInput => joints[driver].minimum;
         internal double MaximumInput => joints[driver].maximum;
         internal Pose Motion(int node) => poses[node];
-        internal void Accept() => accepted = pending;
-        internal void Reset() { Array.Clear(accepted, 0, accepted.Length); pending = null; }
+        internal void Accept() {
+            accepted = pending;
+            FreeJoints = pendingFree;
+        }
 
-        internal bool Evaluate(double target, out string conflict) {
-            var input = joints[driver];
-            if (double.IsNaN(target) || double.IsInfinity(target) || target < input.minimum - 1e-6 || target > input.maximum + 1e-6) {
-                conflict = input.label + " reached its travel limit.";
+        internal void Reset() {
+            Array.Clear(accepted, 0, accepted.Length);
+            pending = null;
+            FreeJoints = Array.Empty<string>();
+        }
+
+        internal bool Evaluate(double target, IEnumerable<(string id, double position)> inputs, out string conflict) {
+            var prescribed = new Dictionary<int, double> { [driver] = target };
+            foreach (var (id, position) in inputs) {
+                int index = Array.FindIndex(joints, joint => joint.id == id);
+                if (index >= 0 && index != driver) prescribed[index] = position;
+            }
+            foreach (var (index, position) in prescribed) {
+                var joint = joints[index];
+                if (double.IsFinite(position) && position >= joint.minimum - 1e-6 && position <= joint.maximum + 1e-6) continue;
+                conflict = joint.label + " reached its travel limit.";
                 return false;
             }
+            free = variables.Where(index => !prescribed.ContainsKey(index)).ToArray();
             conflict = null;
             pending = (double[])accepted.Clone();
-            if (target == 0) {
-                Array.Clear(pending, 0, pending.Length);
-                Place(pending);
-                return true;
-            }
             if (loops.Length == 0) {
-                pending[driver] = target;
+                foreach (var (index, position) in prescribed) pending[index] = position;
                 Place(pending);
+                pendingFree = free.Select(index => joints[index].id).ToArray();
                 return true;
             }
-            double start = accepted[driver];
-            double steps = Math.Max(1, Math.Ceiling(Math.Abs(target - start) / Step));
+            double steps = Math.Max(1, Math.Ceiling(prescribed.Max(entry => Math.Abs(entry.Value - accepted[entry.Key])) / Step));
             if (steps > 8192) {
                 conflict = "Scrub this linkage in smaller steps.";
                 return false;
             }
             for (int i = 1; i <= (int)steps; i++) {
-                pending[driver] = start + (target - start) * (i / steps);
+                foreach (var (index, position) in prescribed)
+                    pending[index] = accepted[index] + (position - accepted[index]) * (i / steps);
                 if (CloseLoop(pending)) continue;
-                conflict = "The linkage cannot close at this position. A joint reached its limit or the mechanism cannot pass through this configuration.";
+                conflict = prescribed.Count > 1 ? "The prescribed joint positions do not close the linkage." :
+                    "The linkage cannot close at this position. A joint reached its limit or the mechanism cannot pass through this configuration.";
                 return false;
             }
+            pendingFree = FindFreeJoints();
             Place(pending);
             return true;
+        }
+
+        private string[] FindFreeJoints() {
+            var basis = new List<double[]>();
+            var available = new List<string>();
+            var columns = Jacobian(pending);
+            for (int index = 0; index < free.Length; index++) {
+                var column = columns[index];
+                double scale = Math.Sqrt(Dot(column, column));
+                foreach (var vector in basis) {
+                    double component = Dot(vector, column);
+                    for (int r = 0; r < column.Length; r++) column[r] -= component * vector[r];
+                }
+                double remaining = Math.Sqrt(Dot(column, column));
+                if (remaining <= .001 * Math.Max(1, scale)) available.Add(joints[free[index]].id);
+                else {
+                    for (int r = 0; r < column.Length; r++) column[r] /= remaining;
+                    basis.Add(column);
+                }
+            }
+            return available.ToArray();
         }
 
         private void Place(double[] position) {
@@ -130,18 +169,7 @@ namespace Protobot.Simulation {
             double[] residual = Residual(position);
             for (int iteration = 0; iteration < 30; iteration++) {
                 if (Closed(residual)) return true;
-                var columns = new double[free.Length][];
-                for (int i = 0; i < free.Length; i++) {
-                    int index = free[i];
-                    double current = position[index];
-                    position[index] = current + Difference;
-                    var plus = Residual(position);
-                    position[index] = current - Difference;
-                    var minus = Residual(position);
-                    position[index] = current;
-                    for (int j = 0; j < plus.Length; j++) plus[j] = (plus[j] - minus[j]) / (2 * Difference);
-                    columns[i] = plus;
-                }
+                var columns = Jacobian(position);
                 var normal = new double[free.Length, free.Length];
                 var change = new double[free.Length];
                 for (int i = 0; i < free.Length; i++) {
@@ -169,6 +197,22 @@ namespace Protobot.Simulation {
                 if (!improved) break;
             }
             return Closed(residual);
+        }
+
+        private double[][] Jacobian(double[] position) {
+            var columns = new double[free.Length][];
+            for (int i = 0; i < free.Length; i++) {
+                int index = free[i];
+                double current = position[index];
+                position[index] = current + Difference;
+                var plus = Residual(position);
+                position[index] = current - Difference;
+                var minus = Residual(position);
+                position[index] = current;
+                for (int j = 0; j < plus.Length; j++) plus[j] = (plus[j] - minus[j]) / (2 * Difference);
+                columns[i] = plus;
+            }
+            return columns;
         }
 
         private static bool Closed(double[] residual) {

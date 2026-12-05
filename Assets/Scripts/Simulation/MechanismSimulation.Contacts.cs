@@ -19,7 +19,13 @@ namespace Protobot.Simulation {
             rackContacts = transmissions.Where(edge => edge.Rack != null).ToArray();
             if (rackContacts.Length == 0 && !HasClutch) return;
             inactiveContacts = transmissions.Where(edge => edge.clutchId != null).ToHashSet();
+            StartContactCoordinates();
+        }
+
+        private void StartContactCoordinates() {
             acceptedCoordinates = new double[frameOrder.Length];
+            foreach (var node in frameOrder) acceptedCoordinates[node.index] = Time * 90 * node.ratio;
+            inactiveContacts ??= new HashSet<Edge>();
         }
 
         public void SetClutchEngaged(bool engaged) {
@@ -61,7 +67,7 @@ namespace Protobot.Simulation {
             }
             var state = (double[])acceptedCoordinates.Clone();
             var disabled = new HashSet<Edge>(inactiveContacts);
-            var rates = new double[state.Length];
+            var changeInPosition = new double[state.Length];
             double start = Time;
             double steps = rackContacts.Length == 0 ? 1 : Math.Max(1, Math.Ceiling(Math.Abs(target - start) / .125));
             if (steps > 4096) {
@@ -69,9 +75,20 @@ namespace Protobot.Simulation {
                 return false;
             }
             if (!EvaluateFrames(start, state, disabled)) return false;
+            var controlStarts = inputTargets.ToDictionary(entry => entry.Key, entry =>
+                inputNodes.TryGetValue(entry.Key, out var node) ? state[node.index] : 0);
             for (int step = 1; step <= (int)steps; step++) {
                 double end = start + (target - start) * (step / steps);
                 double current = start + (target - start) * ((step - 1) / steps);
+                Dictionary<Node, double> Targets(double position, double sample) {
+                    double fraction = target == start ? sample : (position - start) / (target - start);
+                    var prescribed = new Dictionary<Node, double> { [transmissionInput] = 90 * transmissionRate * (position - current) };
+                    foreach (var (id, value) in inputTargets)
+                        if (inputNodes.TryGetValue(id, out var node))
+                            prescribed[node] = controlStarts[id] + (value - controlStarts[id]) * fraction - state[node.index];
+                    return prescribed;
+                }
+
                 for (int change = 0; ; change++) {
                     if (change > 2 + 2 * rackContacts.Length) {
                         ConflictStatus = "The rack contacts cannot agree at this position.";
@@ -83,13 +100,13 @@ namespace Protobot.Simulation {
                     for (int i = 0; i < rackContacts.Length; i++) {
                         var edge = rackContacts[i];
                         if (gaps[i] > RackContactTolerance || !disabled.Remove(edge)) continue;
-                        if (!SolveTransmission(rates, disabled)) return false;
                         double time = current + (end - current) * .01;
-                        if (!EvaluateFrames(time, Predict(state, rates, time - current), disabled)) return false;
+                        if (!SolveCoordinates(changeInPosition, disabled, Targets(time, .01))) return false;
+                        if (!EvaluateFrames(time, Predict(state, changeInPosition, 1), disabled)) return false;
                         if (RackGap(edge) >= gaps[i] - 1e-8) disabled.Add(edge);
                     }
-                    if (!SolveTransmission(rates, disabled)) return false;
-                    var proposed = Predict(state, rates, end - current);
+                    if (!SolveCoordinates(changeInPosition, disabled, Targets(end, 1))) return false;
+                    var proposed = Predict(state, changeInPosition, 1);
                     if (!EvaluateFrames(end, proposed, disabled)) return false;
                     Edge transition = null;
                     double eventAt = 1;
@@ -104,7 +121,7 @@ namespace Protobot.Simulation {
                         for (int pass = 0; pass < 18; pass++) {
                             double mid = (low + high) / 2;
                             double elapsed = (end - current) * mid;
-                            if (!EvaluateFrames(current + elapsed, Predict(state, rates, elapsed), disabled)) return false;
+                            if (!EvaluateFrames(current + elapsed, Predict(state, changeInPosition, mid), disabled)) return false;
                             if ((RackGap(edge) > 0) == engaged) high = mid;
                             else low = mid;
                         }
@@ -116,7 +133,7 @@ namespace Protobot.Simulation {
                         break;
                     }
                     double travel = (end - current) * eventAt;
-                    state = Predict(state, rates, travel);
+                    state = Predict(state, changeInPosition, eventAt);
                     current += travel;
                     if (!disabled.Remove(transition)) disabled.Add(transition);
                     if (!EvaluateFrames(current, state, disabled)) return false;
@@ -127,9 +144,9 @@ namespace Protobot.Simulation {
             return true;
         }
 
-        private static double[] Predict(double[] start, double[] rates, double seconds) {
+        private static double[] Predict(double[] start, double[] change, double fraction) {
             var target = new double[start.Length];
-            for (int i = 0; i < start.Length; i++) target[i] = start[i] + seconds * 90 * rates[i];
+            for (int i = 0; i < start.Length; i++) target[i] = start[i] + fraction * change[i];
             return target;
         }
 

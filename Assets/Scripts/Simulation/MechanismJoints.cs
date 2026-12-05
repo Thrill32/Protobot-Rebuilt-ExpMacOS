@@ -11,11 +11,12 @@ namespace Protobot.Simulation {
         internal static bool HasJoints => joints.Length > 0;
 
         public static MechanismJointData[] Capture(ISet<string> members) => joints
-            .Where(joint => members.Contains(joint.child) && (string.IsNullOrEmpty(joint.parent) || members.Contains(joint.parent)))
+            .Where(joint => joint.MemberIds.All(members.Contains))
             .Select(joint => joint.Copy()).ToArray();
 
         internal static IEnumerable<MechanismJointData> ForPart(SavedObject body) => body == null
-            ? Enumerable.Empty<MechanismJointData>() : joints.Where(joint => joint.child == body.ConnectionId);
+            ? Enumerable.Empty<MechanismJointData>() : joints.Where(joint => joint.child == body.ConnectionId ||
+                joint.kind == MechanismJointKind.Differential && joint.parent == body.ConnectionId);
 
         internal static void Load(MechanismJointData[] data) =>
             joints = data?.Select(joint => joint.Copy()).ToArray() ?? Array.Empty<MechanismJointData>();
@@ -23,7 +24,7 @@ namespace Protobot.Simulation {
         public static bool Add(MechanismJointData data) {
             if (!CollaborationSession.CanPreview || data == null || !data.Valid() || joints.Any(joint => joint.id == data.id)) return false;
             var members = PartsManager.FindLoadedObjects().Select(body => body.GetComponent<SavedObject>().ConnectionId).ToHashSet();
-            if (!members.Contains(data.child) || !string.IsNullOrEmpty(data.parent) && !members.Contains(data.parent)) return false;
+            if (data.MemberIds.Any(id => !members.Contains(id))) return false;
             Edit(joints.Append(data.Copy()).ToArray());
             return true;
         }

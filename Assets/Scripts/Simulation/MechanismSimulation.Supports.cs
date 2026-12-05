@@ -174,6 +174,7 @@ namespace Protobot.Simulation {
             return frame == null;
         }
 
+        private List<(Port carrier, Port left, Port right)> differentials;
         private Node transmissionInput;
         private double transmissionRate;
 
@@ -205,7 +206,10 @@ namespace Protobot.Simulation {
             return true;
         }
 
-        private bool SolveTransmission(double[] rates, ISet<Edge> inactive) {
+        private bool SolveTransmission(double[] rates, ISet<Edge> inactive) =>
+            SolveCoordinates(rates, inactive, new Dictionary<Node, double> { [transmissionInput] = transmissionRate });
+
+        private bool SolveCoordinates(double[] result, ISet<Edge> inactive, Dictionary<Node, double> specified) {
             // Relative tooth motion is measured in the frame carrying the mesh.
             // A centered sun or motor output can share a moving mesh even when its
             // own support is outside that frame. Subtract that carrier's turn.
@@ -224,16 +228,41 @@ namespace Protobot.Simulation {
                 values.Add(value / coefficient);
                 return true;
             }
-            AddEquation(new Dictionary<Node, double> { [transmissionInput] = 1 }, transmissionRate);
+            foreach (var (node, value) in specified)
+                if (!AddEquation(new Dictionary<Node, double> { [node] = 1 }, value)) {
+                    ConflictStatus = "The prescribed inputs disagree.";
+                    return false;
+                }
+            foreach (var node in frameOrder.Where(node => node.assigned && node.grounded))
+                if (!AddEquation(new Dictionary<Node, double> { [node] = 1 }, 0)) {
+                    ConflictStatus = PartLabel(node.bodies[0]) + " is fixed to the world and cannot be driven.";
+                    return false;
+                }
             foreach (var edge in transmissions) {
                 if (inactive?.Contains(edge) == true || AddEquation(new Dictionary<Node, double>(edge.terms), 0)) continue;
-                ConflictStatus = "The mechanism has conflicting transmission ratios.";
+                ConflictStatus = specified.Count > 1
+                    ? $"The prescribed inputs conflict at {PartLabel(edge.from.body)} and {PartLabel(edge.to.body)}."
+                    : "The mechanism has conflicting transmission ratios.";
                 return false;
             }
-            Array.Clear(rates, 0, rates.Length);
+            foreach (var (carrier, left, right) in differentials) {
+                if (!CanDrive(carrier) || !CanDrive(left) || !CanDrive(right)) continue;
+                var terms = new Dictionary<Node, double>();
+                AddTerm(terms, carrier.node, -2 * Vector3.Dot(carrier.axis, carrier.node.axis));
+                AddTerm(terms, left.node, Vector3.Dot(carrier.axis, left.node.axis));
+                AddTerm(terms, right.node, Vector3.Dot(carrier.axis, right.node.axis));
+                if (!AddEquation(terms, 0)) {
+                    ConflictStatus = $"The prescribed inputs conflict at the differential on {PartLabel(carrier.body)}.";
+                    return false;
+                }
+            }
+            freeTransmissionNodes = equations.SelectMany(row => row.Keys)
+                .Concat(frameOrder.Where(node => node.assigned)).ToHashSet();
+            freeTransmissionNodes.ExceptWith(equations.Select(row => row.First().Key));
+            Array.Clear(result, 0, result.Length);
             for (int i = equations.Count - 1; i >= 0; i--) {
                 var row = equations[i];
-                rates[row.First().Key.index] = values[i] - row.Skip(1).Sum(term => rates[term.Key.index] * term.Value);
+                result[row.First().Key.index] = values[i] - row.Skip(1).Sum(term => result[term.Key.index] * term.Value);
             }
             return true;
         }

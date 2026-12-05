@@ -197,10 +197,32 @@ namespace Protobot.Simulation {
             var gears = ports.Where(p => p.gear != null && p.gear.CanMesh).ToArray();
             for (int i = 0; i < gears.Length; i++) for (int j = i + 1; j < gears.Length; j++)
                 if (GearSnapping.TryTransmission(gears[i].gear, gears[j].gear, out double factor)) Link(gears[i], gears[j], factor);
+            var differentials = new List<(Port carrier, Port left, Port right)>();
+            foreach (var differential in authored.Where(joint => joint.kind == Builds.MechanismJointKind.Differential)) {
+                Port Endpoint(string id) => ports.FirstOrDefault(port => port.body == savedBodies[id].gameObject);
+                var carrier = Endpoint(differential.parent);
+                var left = Endpoint(differential.child);
+                var right = Endpoint(differential.other);
+                if (new[] { carrier, left, right }.Any(port => port == null || port.Linear) ||
+                    new[] { carrier.node, left.node, right.node }.Distinct().Count() != 3 ||
+                    !SameAxis(carrier.center, carrier.axis, left.center, left.axis) ||
+                    !SameAxis(carrier.center, carrier.axis, right.center, right.axis)) {
+                    if (differential.MemberIds.Contains(driver.GetComponent<SavedObject>().ConnectionId))
+                        return new MechanismSimulation { Driver = driver,
+                            ConflictStatus = "A differential needs three independent coaxial rotary parts." };
+                    continue;
+                }
+                carrier.node.edges.Add(new Edge { from = carrier, to = left, factor = 1 });
+                carrier.node.edges.Add(new Edge { from = carrier, to = right, factor = 1 });
+                left.node.edges.Add(new Edge { from = left, to = carrier, factor = 1 });
+                right.node.edges.Add(new Edge { from = right, to = carrier, factor = 1 });
+                // The side gears' signed sum equals twice the carrier motion.
+                differentials.Add((carrier, left, right));
+            }
             Node NodeOf(GameObject body) => parent.ContainsKey(body) ? nodes[Root(body)] : null;
             var allNodes = nodes.Values.Concat(motors.Select(motor => motor.node)).ToArray();
             for (int i = 0; i < allNodes.Length; i++) allNodes[i].index = i;
-            var result = new MechanismSimulation { Driver = driver };
+            var result = new MechanismSimulation { Driver = driver, differentials = differentials };
             var source = result.AttachExplicit(driver, jointId, authored, savedBodies, NodeOf, allNodes.Length, ports.FirstOrDefault(p => p.body == driver));
             if (source == null) return result.HasConflict ? result : null;
             result.DriverRotates = !source.Linear;
@@ -274,6 +296,11 @@ namespace Protobot.Simulation {
             }
             result.poseOrder = result.tracks.OrderBy(track => Depth(track.body.transform)).ToArray();
             result.interferenceBodies = bodies.ToDictionary(body => body, NodeOf);
+            result.ConfigureInputs(ports);
+            if (result.linkage != null) {
+                if (result.EvaluateLinkage(0)) result.linkage.Accept();
+                result.RefreshInputControls();
+            }
             return result;
         }
 
@@ -361,6 +388,7 @@ namespace Protobot.Simulation {
             Time = seconds;
             linkage?.Accept();
             AcceptContacts();
+            RefreshInputControls();
             if (atStop) ContactStatus = "Joint against its travel stop";
             else if (acceptedCoordinates == null) ContactStatus = null;
             foreach (var track in poseOrder) {
@@ -383,6 +411,7 @@ namespace Protobot.Simulation {
             Time = 0;
             linkage?.Reset();
             ResetContacts();
+            ResetInputControls();
         }
         public bool TryGetOriginal(GameObject body, out Pose pose) {
             var track = tracks.FirstOrDefault(t => t.body == body); pose = track != null ? track.start : default; return track != null;

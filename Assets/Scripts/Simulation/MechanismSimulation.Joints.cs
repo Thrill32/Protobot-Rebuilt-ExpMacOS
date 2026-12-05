@@ -35,7 +35,7 @@ namespace Protobot.Simulation {
             IReadOnlyDictionary<string, SavedObject> byId, Func<GameObject, Node> nodeOf, int worldIndex, Port inferred) {
             if (authored.Length == 0) return inferred;
             var sourceId = driver.GetComponent<SavedObject>().ConnectionId;
-            var joints = authored.Where(joint => joint.kind != MechanismJointKind.Clutch).ToArray();
+            var joints = authored.Where(joint => joint.kind is not (MechanismJointKind.Clutch or MechanismJointKind.Differential)).ToArray();
             foreach (var joint in joints.Where(joint => joint.kind == MechanismJointKind.Fixed && string.IsNullOrEmpty(joint.parent)))
                 nodeOf(byId[joint.child].gameObject).grounded = true;
             var choices = joints.Where(joint => joint.child == sourceId && joint.CanDrive).ToArray();
@@ -113,7 +113,7 @@ namespace Protobot.Simulation {
 
         private bool EvaluateLinkage(double seconds) {
             if (linkage == null) return true;
-            if (linkage.Evaluate(seconds * LinkageUnits, out string conflict)) return true;
+            if (linkage.Evaluate(seconds * LinkageUnits, AuthoredInputTargets(), out string conflict)) return true;
             ConflictStatus = conflict;
             return false;
         }

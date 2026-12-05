@@ -6,11 +6,12 @@ using Protobot.Simulation;
 using UnityEngine;
 
 namespace Protobot.Builds {
-    public enum MechanismJointKind { Fixed, Hinge, Slider, Clutch }
+    public enum MechanismJointKind { Fixed, Hinge, Slider, Clutch, Differential }
 
     [Serializable]
     public sealed class MechanismJointData {
         public string id, parent, child;
+        [System.Runtime.Serialization.OptionalField] public string other;
         public MechanismJointKind kind;
         public PlacementAnchorData parentFrame, childFrame;
         public bool limited;
@@ -25,6 +26,20 @@ namespace Protobot.Builds {
             limited = limited, minimum = minimum, maximum = maximum
         };
 
+        public static MechanismJointData Differential(SavedObject carrier, SavedObject left, SavedObject right, Pose frame) {
+            var joint = At(MechanismJointKind.Differential, carrier, left, frame);
+            joint.other = right.ConnectionId;
+            return joint;
+        }
+
+        internal IEnumerable<string> MemberIds {
+            get {
+                yield return child;
+                if (!string.IsNullOrEmpty(parent)) yield return parent;
+                if (!string.IsNullOrEmpty(other)) yield return other;
+            }
+        }
+
         private static PlacementAnchorData LocalFrame(SavedObject body, Pose frame) => body == null
             ? PlacementAnchorData.From(frame, false)
             : PlacementAnchorData.From(new Pose(body.GeometryLocal(body.transform.InverseTransformPoint(frame.position)),
@@ -37,7 +52,7 @@ namespace Protobot.Builds {
         }
 
         internal MechanismJointData Copy() => new() {
-            id = id, parent = parent, child = child, kind = kind, limited = limited, minimum = minimum, maximum = maximum,
+            id = id, parent = parent, child = child, other = other, kind = kind, limited = limited, minimum = minimum, maximum = maximum,
             parentFrame = PlacementAnchorData.From(parentFrame.GetPose(), false),
             childFrame = PlacementAnchorData.From(childFrame.GetPose(), false)
         };
@@ -45,6 +60,8 @@ namespace Protobot.Builds {
         internal bool Valid() => !string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(child) && child != parent &&
             Enum.IsDefined(typeof(MechanismJointKind), kind) && ValidFrame(parentFrame) && ValidFrame(childFrame) &&
             (kind != MechanismJointKind.Clutch || !string.IsNullOrEmpty(parent)) &&
+            (kind == MechanismJointKind.Differential ? !string.IsNullOrEmpty(parent) && !string.IsNullOrEmpty(other) &&
+                other != parent && other != child : string.IsNullOrEmpty(other)) &&
             (!limited || CanDrive && Finite(minimum) && Finite(maximum) && minimum <= maximum &&
                 (kind != MechanismJointKind.Hinge || minimum > -180 && maximum < 180));
 
@@ -59,7 +76,7 @@ namespace Protobot.Builds {
                 .ToLookup(part => part.connectionId, StringComparer.Ordinal);
             var ids = new HashSet<string>(StringComparer.Ordinal);
             if (build.joints.Length > parts.Count * 8 || build.joints.Any(joint => joint == null || !joint.Valid() ||
-                !ids.Add(joint.id) || parts[joint.child].Count() != 1 || !string.IsNullOrEmpty(joint.parent) && parts[joint.parent].Count() != 1))
+                !ids.Add(joint.id) || joint.MemberIds.Any(id => parts[id].Count() != 1)))
                 throw new InvalidDataException("The build contains an invalid mechanism joint.");
         }
     }

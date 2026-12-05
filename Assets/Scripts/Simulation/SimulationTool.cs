@@ -214,6 +214,7 @@ namespace Protobot.Simulation {
             var selected = RouteSelection().Select(body => body.GetComponent<SavedObject>()).FirstOrDefault();
             bool open = !panel.Joints.Visible;
             RestorePreview();
+            panel.InputPositions.Open(false);
             panel.Joints.SetVisible(open, selected);
             consumedFrame = Time.frameCount;
             panel.Refresh();
@@ -244,6 +245,31 @@ namespace Protobot.Simulation {
             simulation.Evaluate(0);
             panel?.Refresh();
         }
+        internal void ToggleInputPositions() {
+            if (simulation == null || committing || IsTypingRotation) return;
+            playing = false;
+            beganFrame = Time.frameCount;
+            lastPointer = Mouse.current != null ? Mouse.current.position.ReadValue() : default;
+            panel.InputPositions.Open(!panel.InputPositions.Visible);
+            panel.Refresh();
+        }
+
+        public bool SetInput(string id, MechanismInputMode mode, double position = 0) {
+            if (simulation == null || committing || IsTypingRotation) return false;
+            playing = false;
+            bool success = simulation.SetInput(id, mode, position);
+            panel.Refresh();
+            return success;
+        }
+
+        internal bool SetInputs(IEnumerable<(string id, MechanismInputMode mode, double position)> changes, double? primary) {
+            if (simulation == null || committing || IsTypingRotation) return false;
+            playing = false;
+            bool success = simulation.SetInputs(changes, primary);
+            panel.Refresh();
+            return success;
+        }
+
         public void ToggleInterference() {
             if (simulation == null || IsTypingRotation || committing) return;
             playing = false;
@@ -382,6 +408,10 @@ namespace Protobot.Simulation {
 
         private void ReadInput(Mouse mouse, Keyboard keyboard) {
             if (committing || CollaborationSession.BlocksUIInput || !CollaborationSession.CanPreview) return;
+            if (panel.InputPositions.Visible) {
+                if (keyboard?.escapeKey.wasPressedThisFrame == true) ToggleInputPositions();
+                return;
+            }
             if (panel.Joints.Visible) {
                 if (keyboard?.escapeKey.wasPressedThisFrame == true) ToggleJoints();
                 else if (mouse.leftButton.wasPressedThisFrame && !OverPanel && !MouseInput.overUI &&
@@ -458,7 +488,7 @@ namespace Protobot.Simulation {
                 $"Enter: set pose · Esc: revert\n{reference}\n{next}    Invalid input: mouse control");
         }
 
-        internal string Status => simulation?.ConflictStatus ?? simulation?.ContactStatus ?? status;
+        internal string Status => simulation?.ConflictStatus ?? simulation?.ContactStatus ?? simulation?.MobilityStatus ?? status;
         private string RotationHint => simulation?.DriverRotates == true ? " · /: rotation" : "";
         internal string ControlsText => animation
             ? $"Timeline: scrub · Set pose: keep changes{RotationHint} · Esc: revert · {activateInput.GetCurrentKeybind()}: manual"

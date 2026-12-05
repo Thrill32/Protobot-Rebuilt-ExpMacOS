@@ -200,6 +200,8 @@ Run `-batchmode -nographics -executeMethod ProtobotEditorTools.LinkageValidation
 
 Run `-batchmode -nographics -executeMethod ProtobotEditorTools.ChangingContactValidation.Smoke` without `-quit`. The generated fixtures check keyed hub slide and shaft-driven spin, a bounded stop, loss of rack engagement and reverse take-up, clutch engagement and release at the current phase, interference between clear endpoint poses, private saves and Cancel, and one undoable Set Pose.
 
+Run `-batchmode -nographics -executeMethod ProtobotEditorTools.MultipleInputValidation.Smoke` without `-quit`. It uses a symmetric differential with a free, held and prescribed output, checks incompatible positions and simultaneous prescribed changes, and checks independent hinge inputs on a carried joint. It also covers reverse, Reset, Cancel, the accepted file snapshot and one-step Set Pose history.
+
 Run `-batchmode -nographics -executeMethod ProtobotEditorTools.MovingSupportValidation.Smoke` without `-quit`. It opens Main and reads `Notes/Drivechain6.pbb` without writing it. Use `--drivechain-fixture <path>` if the fixture is stored outside the workspace. The top 9.5-inch high-strength shaft drives both 17-inch C-channels through the keyed 36T gears and fastened structure. The 5.5 W housing, its mounting screws and the attached flat bearings move with the channels. The high-strength blocks support the input axle. The nearby 9- and 10-inch shafts at X ≈ 1.286 use the stationary 7-inch-channel frame. Its 10-inch shaft spins on the fixed axis through the two 12T meshes.
 
 | Shaft in moving carrier, X at rest | Radial support | Axial retention |

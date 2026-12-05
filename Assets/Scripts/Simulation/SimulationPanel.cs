@@ -19,6 +19,8 @@ namespace Protobot.Simulation {
         private bool updating;
         private readonly Button jointsButton;
         internal JointPanel Joints { get; }
+        private readonly Button inputButton;
+        internal SimulationInputPanel InputPositions { get; }
         private readonly Color accent = new(.18f, .67f, 1f, 1);
         public bool ContainsPointer => canvasObject != null && canvasObject.activeSelf && RectTransformUtility.RectangleContainsScreenPoint(panel, MouseInput.Position);
 
@@ -44,13 +46,18 @@ namespace Protobot.Simulation {
             jointsRect.anchorMin = jointsRect.anchorMax = Vector2.one;
             jointsRect.anchoredPosition = new Vector2(-220, -33);
             Joints = new JointPanel(tool, panel);
+            InputPositions = new SimulationInputPanel(tool, panel);
+            inputButton = Button(panel, "Additional Inputs", "Inputs…", -310, -33, 84, tool.ToggleInputPositions);
+            var inputRect = (RectTransform)inputButton.transform;
+            inputRect.anchorMin = inputRect.anchorMax = Vector2.one;
+            inputRect.anchoredPosition = new Vector2(-310, -33);
             var ropeRect = (RectTransform)ropeRoute.transform;
             ropeRect.anchorMin = ropeRect.anchorMax = Vector2.one;
             ropeRect.anchoredPosition = new Vector2(-128, -33);
-            pawl = Button(panel, "Winch Pawl", "Pawl engaged", -348, -33, 122, tool.TogglePawl);
+            pawl = Button(panel, "Winch Pawl", "Pawl engaged", -438, -33, 122, tool.TogglePawl);
             var pawlRect = (RectTransform)pawl.transform;
             pawlRect.anchorMin = pawlRect.anchorMax = Vector2.one;
-            pawlRect.anchoredPosition = new Vector2(-348, -33);
+            pawlRect.anchoredPosition = new Vector2(-438, -33);
             pawlLabel = pawl.GetComponentInChildren<Text>();
             clutch = Button(panel, "Clutch", "Engage clutch", -348, -33, 122, tool.ToggleClutch);
             var clutchRect = (RectTransform)clutch.transform;
@@ -117,29 +124,38 @@ namespace Protobot.Simulation {
         public void Refresh() {
             if (canvasObject == null) return;
             canvasObject.SetActive(SimulationTool.IsActive);
-            if (!canvasObject.activeSelf) { Joints.SetVisible(false); return; }
+            if (!canvasObject.activeSelf) { Joints.SetVisible(false); InputPositions.Open(false); return; }
             inputGroup.interactable = !tool.IsTypingRotation && !tool.IsCommitting;
             ropeRoute.gameObject.SetActive(CollaborationSession.CanEdit && !Joints.Visible);
             jointsButton.interactable = CollaborationSession.CanPreview;
             jointsButton.GetComponentInChildren<Text>().text = Joints.Visible ? "Close joints" : "Joints…";
             var model = tool.Current;
+            if (model == null) InputPositions.Open(false);
+            inputButton.gameObject.SetActive((model?.Inputs.Count ?? 0) > 0 && !Joints.Visible);
+            inputButton.GetComponentInChildren<Text>().text = InputPositions.Visible ? "Close inputs" : "Inputs…";
             pawl.gameObject.SetActive(model?.HasWinchPawl == true && !Joints.Visible);
             pawlLabel.text = model?.PawlEngaged == true ? "Pawl engaged" : "Pawl disengaged";
             clutch.gameObject.SetActive(model?.HasClutch == true && !Joints.Visible);
             clutch.GetComponentInChildren<Text>().text = model?.ClutchEngaged == true ? "Release clutch" : "Engage clutch";
-            ((RectTransform)clutch.transform).anchoredPosition = new Vector2(pawl.gameObject.activeSelf ? -478 : -348, -33);
-            help.rectTransform.sizeDelta = new Vector2(clutch.gameObject.activeSelf && pawl.gameObject.activeSelf ? -490 :
-                pawl.gameObject.activeSelf || clutch.gameObject.activeSelf ? -360 : jointsButton.gameObject.activeSelf ? -230 : ropeRoute.gameObject.activeSelf ? -156 : -28, 22);
+            int contactOffset = inputButton.gameObject.activeSelf ? -438 : -348;
+            ((RectTransform)pawl.transform).anchoredPosition = new Vector2(contactOffset, -33);
+            ((RectTransform)clutch.transform).anchoredPosition = new Vector2(pawl.gameObject.activeSelf ? contactOffset - 130 : contactOffset, -33);
+            int reservedWidth = inputButton.gameObject.activeSelf ? 320 : 230;
+            if (pawl.gameObject.activeSelf) reservedWidth += 130;
+            if (clutch.gameObject.activeSelf) reservedWidth += 130;
+            help.rectTransform.sizeDelta = new Vector2(-reservedWidth, 22);
             float width = Mathf.Clamp(((RectTransform)canvasObject.transform).rect.width - 150, 260, 730);
-            panel.sizeDelta = new Vector2(width, Joints.Visible ? 236 : tool.AnimationVisible ? 280 : 64);
+            panel.sizeDelta = new Vector2(width, Joints.Visible ? 236 : InputPositions.Visible ? 215 : tool.AnimationVisible ? 280 : 64);
             // Scale just the animation interior on narrower windows; the status remains readable.
             controls.localScale = Vector3.one * Mathf.Min(1, width / 730);
             Joints.Resize(width);
-            controls.gameObject.SetActive(tool.AnimationVisible && !Joints.Visible);
+            InputPositions.Resize(width);
+            InputPositions.Refresh();
+            controls.gameObject.SetActive(tool.AnimationVisible && !Joints.Visible && !InputPositions.Visible);
             status.text = "Simulation · " + tool.Status + (model?.DriverRotates == true
                 ? $" · {model.DriverDegrees:0.##}° relative / {model.GlobalDriverDegrees:0.##}° global" : "");
             if (model?.HasWinch == true) status.text += $" · {RopeTravel(model.RopeTravel)}";
-            help.text = Joints.Visible ? "" : tool.ControlsText;
+            help.text = Joints.Visible || InputPositions.Visible ? "" : tool.ControlsText;
             play.interactable = reset.interactable = model != null && !tool.IsCommitting;
             commit.interactable = tool.CanSetPose;
             playLabel.text = tool.IsPlaying ? "Pause" : "Play";
