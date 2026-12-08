@@ -9377,6 +9377,7 @@ MonoBehaviour:
   buildDisplayPrefab: {fileID: 1344610609075221684, guid: 8481cb3b3d97e344aa5d2a6afeb9a36d, type: 3}
   loadedDisplays: []
   listContentRect: {fileID: 758383772}
+  pathTooltipTemplate: {fileID: 750803978}
 --- !u!114 &392651699
 MonoBehaviour:
   m_ObjectHideFlags: 0

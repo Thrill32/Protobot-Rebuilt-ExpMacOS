@@ -1,10 +1,9 @@
 ﻿using System;
-using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using UnityEngine;
 using Protobot.Builds;
-using UnityEngine.PlayerLoop;
 
 
 namespace Protobot.UI {
@@ -17,19 +16,20 @@ namespace Protobot.UI {
         [SerializeField] private GameObject buildDisplayPrefab;
         [SerializeField] private List<BuildDisplayUI> loadedDisplays;
         [SerializeField] private RectTransform listContentRect;
-
-        public static Action OnLoadError;
+        [SerializeField] private TooltipUI pathTooltipTemplate;
 
         private float displayHeight;
+        private TooltipUI pathTooltip;
         private void Start() {
             buildsManager.OnLoadBuild.AddListener(b => AddPath(buildsManager.buildPath));
             buildsManager.OnSaveBuild.AddListener(b => AddPath(buildsManager.buildPath));
-            
-            displayHeight = buildDisplayPrefab.GetComponent<RectTransform>().sizeDelta.y + 5;
-            
-            UpdateUI();
 
-            OnLoadError += UpdateUI;
+            displayHeight = buildDisplayPrefab.GetComponent<RectTransform>().sizeDelta.y + 5;
+            if (pathTooltipTemplate != null) {
+                var recentCanvas = GetComponentInParent<Canvas>().rootCanvas;
+                pathTooltip = Instantiate(pathTooltipTemplate, recentCanvas.transform, false);
+            }
+            UpdateUI();
         }
 
         public void AddPath(string path) {
@@ -68,16 +68,25 @@ namespace Protobot.UI {
         public void UpdateUI() {
             DestroyLoadedDisplays();
             var buildPaths = GetPaths();
+            var names = buildPaths.Select(BuildsManager.PathToFileName).ToArray();
+            var duplicateNames = names.GroupBy(name => name, StringComparer.OrdinalIgnoreCase)
+                .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             for (int i = 0; i < buildPaths.Count; i++) {
-                BuildDisplayUI newDisplayUI = Instantiate(buildDisplayPrefab).GetComponent<BuildDisplayUI>();
+                BuildDisplayUI newDisplayUI = Instantiate(buildDisplayPrefab, listContentRect, false).GetComponent<BuildDisplayUI>();
                 RectTransform rect = newDisplayUI.GetComponent<RectTransform>();
 
-                rect.SetParent(listContentRect);
                 rect.anchoredPosition = new Vector2(0, i * -displayHeight);
-                rect.localScale = Vector3.one;
 
-                newDisplayUI.UpdateUI(buildPaths[i], buildsManager);
+                string label = names[i];
+                if (duplicateNames.Contains(label)) {
+                    var folder = Path.GetDirectoryName(buildPaths[i].Replace('\\', '/'));
+                    if (!string.IsNullOrEmpty(folder)) {
+                        var lastFolder = Path.GetFileName(folder);
+                        label += " · " + (string.IsNullOrEmpty(lastFolder) ? folder : lastFolder);
+                    }
+                }
+                newDisplayUI.UpdateUI(buildPaths[i], buildsManager, label, pathTooltip);
 
                 loadedDisplays.Add(newDisplayUI);
             }
@@ -87,10 +96,11 @@ namespace Protobot.UI {
 
         public void DestroyLoadedDisplays() {
             foreach (BuildDisplayUI display in loadedDisplays) {
+                display.gameObject.SetActive(false);
                 Destroy(display.gameObject);
             }
 
-            loadedDisplays = new List<BuildDisplayUI>();
+            loadedDisplays.Clear();
         }
     }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Formatters.Binary;
@@ -93,6 +94,33 @@ namespace ProtobotEditorTools {
                     "Recent-file UI probed/pruned unavailable paths instead of displaying saved history.");
                 recentList.AddPath("");
                 Require(LocalPreferences.GetString("recentBuilds") == history, "UI refresh changed unavailable-file history.");
+
+                var duplicatePaths = new[] {
+                    Path.Combine(directory, "Practice", "Robot.pbb"),
+                    Path.Combine(directory, "Competition", "Robot.pbb")
+                };
+                LocalPreferences.SetString("recentBuilds", string.Join("\n", duplicatePaths));
+                recentList.UpdateUI();
+                var rows = recentList.GetComponentsInChildren<BuildDisplayUI>(true).Where(row => row.gameObject.activeSelf).ToArray();
+                Require(rows.Length == 2 && rows[0].buildNameText.text.Contains("Practice") &&
+                    rows[1].buildNameText.text.Contains("Competition"), "Recent files with the same name are indistinguishable.");
+                var canvas = recentList.GetComponentInParent<Canvas>().rootCanvas;
+                var pathTooltip = canvas.GetComponentInChildren<TooltipUI>();
+                Require(pathTooltip != null, "Recent path tooltip was hidden behind the launch canvas.");
+                Set(pathTooltip, "waitDuration", 0f);
+                rows[0].OnPointerEnter(null);
+                var tooltipImage = pathTooltip.GetComponent<UnityEngine.UI.Image>();
+                await Until(() => tooltipImage.enabled);
+                Require(pathTooltip.GetComponentInChildren<UnityEngine.UI.Text>().text == duplicatePaths[0],
+                    "The recent-build tooltip did not identify the exact file.");
+                rows[0].OnPointerExit(null);
+                Require(!tooltipImage.enabled, "The recent-build tooltip stayed open after pointer exit.");
+                var recentLabel = rows[0].buildNameText.text;
+                rows[0].LoadBuild();
+                await Idle(manager);
+                Require(rows[0] != null && rows[0].buildNameText.text == recentLabel && rows[0].buildPath == duplicatePaths[0] &&
+                    recentList.GetPaths().SequenceEqual(duplicatePaths), "Failed recent open removed or obscured the retry row.");
+
                 if (hadRecent) LocalPreferences.SetString("recentBuilds", previousRecent);
                 else LocalPreferences.DeleteKey("recentBuilds");
 
