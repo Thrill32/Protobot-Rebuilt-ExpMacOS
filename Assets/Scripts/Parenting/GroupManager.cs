@@ -12,6 +12,9 @@ namespace Protobot {
 
         private static bool Live(GameObject obj) => obj != null && obj.activeInHierarchy && !obj.IsDeleted();
 
+        internal static bool HasFastenerConnection(GameObject body) =>
+            Graph.TryGetValue(body, out var connected) && connected.Any(Live);
+
         /// <summary>
         /// Forms a connection between a connecting part and a list of given parts
         /// </summary>

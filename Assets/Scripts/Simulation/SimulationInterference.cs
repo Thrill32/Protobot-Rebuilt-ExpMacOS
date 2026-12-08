@@ -51,6 +51,22 @@ namespace Protobot.Simulation {
         private readonly Dictionary<(int, int), bool> startingOverlaps = new();
         private static readonly Pose Identity = new(Vector3.zero, Quaternion.identity);
 
+        internal static void AddShapes(List<Shape> shapes, GameObject body, int node, bool moves, Pose restore) {
+            var baseline = Matrix4x4.TRS(restore.position, restore.rotation, Vector3.one);
+            foreach (var collider in body.GetComponentsInChildren<Collider>()) {
+                if (!collider.enabled || collider.isTrigger || collider.gameObject.layer == HoleCollider.HOLE_COLLISIONS_LAYER ||
+                    collider.GetComponentInParent<SavedObject>()?.gameObject != body) continue;
+                var mesh = collider is MeshCollider { convex: false, sharedMesh: { isReadable: true } geometry } ? geometry : null;
+                var world = baseline * collider.transform.localToWorldMatrix;
+                shapes.Add(new Shape {
+                    body = body, node = node, moves = moves, collider = collider,
+                    start = new Pose(baseline.MultiplyPoint3x4(collider.transform.position), restore.rotation * collider.transform.rotation),
+                    bounds = mesh == null ? TransformBounds(baseline, collider.bounds) : TransformBounds(world, mesh.bounds),
+                    geometry = mesh, meshToWorld = world
+                });
+            }
+        }
+
         internal SimulationInterference(Shape[] shapes) {
             this.shapes = shapes;
             evaluated = new EvaluatedShape[shapes.Length];
@@ -83,16 +99,7 @@ namespace Protobot.Simulation {
         internal bool Check(Func<GameObject, Pose> displacement, bool locate, out string message,
             out MechanismSimulation.InterferenceLocation? location) {
             location = null;
-            foreach (int index in moving) {
-                var shape = shapes[index];
-                var motion = displacement(shape.body);
-                var transform = Matrix4x4.TRS(motion.position, motion.rotation, Vector3.one);
-                evaluated[index] = new EvaluatedShape {
-                    pose = new Pose(transform.MultiplyPoint3x4(shape.start.position), motion.rotation * shape.start.rotation),
-                    motion = motion, mesh = transform * shape.meshToWorld, bounds = TransformBounds(transform, shape.bounds)
-                };
-            }
-            movingTree?.Refit(evaluated);
+            Evaluate(displacement);
             foreach (int index in moving) {
                 int other = FindOverlap(index, stationaryTree, movingPair: false, out var intersection);
                 if (other < 0) other = FindOverlap(index, movingTree, movingPair: true, out intersection);
@@ -105,6 +112,48 @@ namespace Protobot.Simulation {
             return true;
         }
 
+        // The route editor needs current overlaps, including those already
+        // present before an alignment. Report at most one witness per part pair.
+        internal void ListOverlaps(Func<GameObject, Pose> displacement,
+            Action<GameObject, GameObject, MechanismSimulation.InterferenceLocation> report) {
+            Evaluate(displacement);
+            var reported = new HashSet<(int, int)>();
+            foreach (int index in moving) {
+                Visit(index, stationaryTree, false);
+                Visit(index, movingTree, true);
+            }
+
+            void Visit(int index, BoundsNode tree, bool movingPair) {
+                if (tree == null || !tree.bounds.Intersects(evaluated[index].bounds)) return;
+                if (tree.left != null) {
+                    Visit(index, tree.left, movingPair);
+                    Visit(index, tree.right, movingPair);
+                    return;
+                }
+                int other = tree.shape;
+                int a = shapes[index].node, b = shapes[other].node;
+                if (a == b || movingPair && other <= index) return;
+                var pair = (Math.Min(a, b), Math.Max(a, b));
+                if (!reported.Contains(pair) && EvaluatePair(index, other, out var hit)) {
+                    reported.Add(pair);
+                    report(shapes[index].body, shapes[other].body, Locate(index, other, hit));
+                }
+            }
+        }
+
+        private void Evaluate(Func<GameObject, Pose> displacement) {
+            foreach (int index in moving) {
+                var shape = shapes[index];
+                var motion = displacement(shape.body);
+                var transform = Matrix4x4.TRS(motion.position, motion.rotation, Vector3.one);
+                evaluated[index] = new EvaluatedShape {
+                    pose = new Pose(transform.MultiplyPoint3x4(shape.start.position), motion.rotation * shape.start.rotation),
+                    motion = motion, mesh = transform * shape.meshToWorld, bounds = TransformBounds(transform, shape.bounds)
+                };
+            }
+            movingTree?.Refit(evaluated);
+        }
+
         private int FindOverlap(int index, BoundsNode tree, bool movingPair, out Intersection intersection) {
             intersection = default;
             if (tree == null || !tree.bounds.Intersects(evaluated[index].bounds)) return -1;
@@ -114,16 +163,22 @@ namespace Protobot.Simulation {
             }
             int other = tree.shape;
             if (movingPair && other <= index || shapes[index].node == shapes[other].node) return -1;
+            var first = evaluated[index].motion;
+            var second = evaluated[other].motion;
+            // Bodies undergoing the same rigid motion cannot gain a new collision.
+            if (first.position.Equals(second.position) && first.rotation.Equals(second.rotation)) return -1;
+            if (StartedOverlapping(index, other)) return -1;
+            return EvaluatePair(index, other, out intersection) ? other : -1;
+        }
+
+        private bool EvaluatePair(int index, int other, out Intersection intersection) {
             ref var first = ref evaluated[index];
             ref var second = ref evaluated[other];
-            // Bodies undergoing the same rigid motion cannot gain a new collision.
-            if (first.motion.position.Equals(second.motion.position) && first.motion.rotation.Equals(second.motion.rotation)) return -1;
-            if (StartedOverlapping(index, other)) return -1;
             if (shapes[index].geometry != null && shapes[other].geometry != null && !second.inverted) {
                 second.inverse = second.mesh.inverse;
                 second.inverted = true;
             }
-            return Intersects(index, other, first.pose, second.pose, first.mesh, second.inverse, out intersection) ? other : -1;
+            return Intersects(index, other, first.pose, second.pose, first.mesh, second.inverse, out intersection);
         }
 
         private bool StartedOverlapping(int a, int b) {

@@ -56,7 +56,8 @@ namespace ProtobotEditorTools {
             SessionState.SetBool(SmokeKey, false);
             try {
                 await Check();
-                Debug.Log("Rope routing smoke passed: camera input with picks armed, marker projection, panel focus/scrolling, rebound camera release, part alignment, Apply/Cancel, signed wraps, budgets, undo/redo, copies and .pbb save/reopen.");
+                await MountedWarnings();
+                Debug.Log("Rope routing smoke passed: camera input, route markers, mounted alignment with advisory overlaps, automatic drum attachment, Apply/Cancel, signed wraps, budgets, undo/redo, copies and .pbb save/reopen.");
                 EditorApplication.Exit(0);
             }
             catch (Exception error) { Debug.LogException(error); EditorApplication.Exit(1); }
@@ -96,7 +97,7 @@ namespace ProtobotEditorTools {
             Require(pending.Contains("Click the winch drum"), "Click did not arm the drum pick.");
             await CheckRouteNavigation(CanvasObject(), () => {
                 Require(tool.RouteEditor == editor && Status() == pending, "Camera input consumed the drum pick.");
-                CheckRouteMarker(CanvasObject(), 1, drum.GetComponent<RopeGroove>().Center);
+                CheckRouteMarker(CanvasObject(), 1, RopeRouteGeometryPoint());
             });
             AimPick(drumPoint);
             var beforePan = ScreenPoint(drumPoint);
@@ -105,7 +106,7 @@ namespace ProtobotEditorTools {
             await RouteMouse(beforePan);
             Require(Vector2.Distance(beforePan, ScreenPoint(drumPoint)) > 1 && Status() == pending, "Pan did not move the target or disarmed the drum pick.");
             await Pick(drumPoint);
-            Require(Status().Contains("Pick both attachments"), "The drum point was not picked from the moved view: " + Status());
+            Require(Status().Contains("Pick an end attachment"), "The drum point was not picked from the moved view: " + Status());
 
             var endPoint = hole.transform.position;
             AimPick(endPoint);
@@ -323,6 +324,10 @@ namespace ProtobotEditorTools {
 
             GameObject Part(string id, float x, float y, float z = 0) =>
                 PartsManager.GeneratePart(id, origin + new Vector3(x, y, z), Quaternion.identity);
+            Vector3 RopeRouteGeometryPoint() {
+                var groove = drum.GetComponent<RopeGroove>();
+                return groove.Center - drum.transform.right * groove.EffectiveRadius();
+            }
 
             string Status() => CanvasObject().GetComponentsInChildren<Text>().Single(t => t.name == "Route status").text;
             void CheckCopy(RopeRoute copy, System.Collections.Generic.IEnumerable<GameObject> bodies) {
@@ -331,6 +336,82 @@ namespace ProtobotEditorTools {
                     copy.MemberIds.ToHashSet().SetEquals(bodies.Select(Id)), "Copy lost metadata or retained original endpoint IDs.");
                 CheckTube(copy.gameObject);
             }
+        }
+
+        private static async Task MountedWarnings() {
+            const string fixture = "Notes/Drivechain7.pbb";
+            var build = File.Exists(fixture) ? BuildsManager.ParsePath(fixture) : SceneBuild.DefaultBuild;
+            SceneBuild.GenerateBuild(build);
+            Debug.Log($"Mounted pulley fixture: {build.parts?.Length ?? 0} existing parts before adding the test stack.");
+            var tool = Object.FindFirstObjectByType<SimulationTool>();
+            var selection = (SelectionManager)typeof(SimulationTool).GetField("selectionManager", PrivateInstance).GetValue(tool);
+            var origin = new Vector3(48, 42, 56);
+            var axleCenter = origin + Vector3.right * 4;
+            var drum = Part("WDRM", origin);
+            var shaft = Part("SHFT-Normal-4", axleCenter);
+            var pulley = Part("PULY", axleCenter - Vector3.forward * .5f);
+            var collar = Part("CLMP-Normal-Normal", axleCenter + Vector3.forward * .23f);
+            Part("CLMP-Normal-Normal", axleCenter - Vector3.forward * 1.4f);
+            var load = Part("PLTE-1-1", origin + new Vector3(10, 4, 0));
+            var eye = load.GetComponentsInChildren<HoleCollider>().First();
+            load.transform.position += origin + new Vector3(10, 4, 0) - eye.transform.position;
+            Physics.SyncTransforms();
+            var detectors = HoleDetector.GetAffectedDetectors(pulley);
+            HoleDetector.RefreshPart(pulley, detectors);
+            Require(pulley.TryGetGroup(out System.Collections.Generic.List<GameObject> group) && group.Contains(shaft),
+                "The real pulley was not retained in the shaft stack fixture.");
+
+            var originalPulley = pulley.transform.position;
+            var originalCollar = collar.transform.position;
+            int history = StateSystem.curIndex;
+            selection.SetCurrent(new ObjectSelection { gameObject = drum, individual = true }, true, true);
+            var pulleyPoint = pulley.transform.position + Vector3.down * .26f;
+            AimPick(pulleyPoint);
+            tool.EditRopeRoute();
+            var editor = tool.RouteEditor;
+            Require(editor?.IsRope == true, "The mounted stack did not open in rope setup.");
+            await Frames();
+            Click("Add Pulley");
+            await Pick(pulleyPoint);
+            var canvas = CanvasObject();
+            string Warning() => canvas.GetComponentsInChildren<Text>().Single(t => t.name == "Rope collision warnings").text;
+            Require(Warning().Contains("warnings only") && Warning().Contains("proposed alignment"),
+                "The mounted stack did not report the target collision before alignment.");
+            var row = canvas.GetComponentsInChildren<RectTransform>().Single(t => t.name == "Rope point 2");
+            Require(row.GetComponent<Image>().color.a > 0, "The colliding pulley row was not tinted.");
+            var markers = canvas.GetComponentsInChildren<RectTransform>().Where(rect => rect.name == "Rope Interference Marker").ToArray();
+            Require(markers.Length >= 2 && markers.All(marker => marker.GetComponentsInChildren<Graphic>().All(graphic => !graphic.raycastTarget)),
+                "The current shaft overlap and proposed collar overlap need separate markers that pass clicks through.");
+            Near(Vector3.Distance(pulley.transform.position, originalPulley), 0, "Proposed alignment leaves the live pulley in place");
+            var baseline = SceneBuild.ToBuildData();
+            Near(Vector3.Distance(baseline.parts.Single(part => part.connectionId == Id(pulley)).GetPos(), originalPulley), 0,
+                "The proposed alignment stays out of the saved build");
+            Click("Keep Pose");
+            Require(!Warning().Contains("proposed alignment"), "Keeping the current pose left the proposed warning visible.");
+            Click("Review Alignment");
+            Click("Align Part");
+            var pulleyGroove = pulley.GetComponent<RopeGroove>();
+            Near(pulleyGroove.Center.z, drum.GetComponent<RopeGroove>().Center.z, "The colliding pulley aligns to the selected drum");
+            Near(Vector3.Distance(Vector3.ProjectOnPlane(pulley.transform.position - axleCenter, shaft.transform.forward), Vector3.zero), 0,
+                "The pulley stays on the shaft centerline");
+            Near(Vector3.Distance(collar.transform.position, originalCollar), 0, "The collar stays in place");
+            Require(StateSystem.curIndex == history + 1 && Warning().Contains("warnings only") &&
+                !Warning().Contains("proposed alignment"), "Alignment did not preserve history or report the live overlap.");
+
+            AimPick(eye.transform.position);
+            Click("Pick End");
+            await Pick(eye.transform.position);
+            Require(editor.IsValid && Button("Apply").interactable, "Body overlap blocked a geometrically valid route.");
+            Click("Apply");
+            Require(RopeRoute.Find(Id(drum))?.Data.start.part == Id(drum), "The preselected drum was not applied as the start.");
+            Require(!canvas.activeSelf && markers.All(marker => !marker.gameObject.activeInHierarchy),
+                "The advisory markers survived leaving the editor.");
+            StateSystem.instance.Undo();
+            StateSystem.instance.Undo();
+            pulley.transform.DOComplete();
+            Near(Vector3.Distance(pulley.transform.position, originalPulley), 0, "Undo restores the installed pulley's starting position");
+
+            GameObject Part(string id, Vector3 position) => PartsManager.GeneratePart(id, position, Quaternion.identity);
         }
 
         private static GameObject CanvasObject() => GameObject.Find("Rope Routing");

@@ -18,11 +18,19 @@ namespace Protobot.Simulation {
         private Matrix4x4[] matrices;
         private RopeRouteGeometry.Contour contour;
         private string problem;
+        private readonly Dictionary<SavedObject, Matrix4x4> warningPoses = new();
+        private SavedObject proposedPart;
+        private static readonly Pose Identity = new(Vector3.zero, Quaternion.identity);
+        internal readonly List<MechanismSimulation.InterferenceLocation> Warnings = new();
+        internal readonly HashSet<GameObject> WarningBodies = new();
+        internal bool IncludesProposedOverlap { get; private set; }
 
         internal RopeRoutingDraft(SavedObject drum, IEnumerable<SavedObject> selected) {
             this.drum = drum;
             original = RopeRoute.Find(drum.ConnectionId);
             if (original == null) {
+                var groove = drum.GetComponent<RopeGroove>();
+                Start = RopeAttachment.At(drum, RopeRouteGeometry.DrumPoint(groove, groove.Center - drum.transform.right));
                 foreach (var pulley in selected.OrderBy(p => Vector3.Distance(p.transform.position, drum.transform.position))
                              .ThenBy(p => p.ConnectionId, StringComparer.Ordinal))
                     AddPulley(pulley, 0);
@@ -92,7 +100,10 @@ namespace Protobot.Simulation {
             var part = body.gameObject;
             var detectors = HoleDetector.GetAffectedDetectors(part);
             HoleDetector.RefreshPart(part, detectors);
-            if (part.TryGetGroup(out List<GameObject> _) || MechanismJoints.References(body)) {
+            // An editor group can represent a stack retained on a shaft.
+            // That does not make its freely rotating pulley a bolted part.
+            bool joined = alignment.pulley != null ? GroupManager.HasFastenerConnection(part) : part.TryGetGroup(out List<GameObject> _);
+            if (joined || MechanismJoints.References(body)) {
                 reason = "This part belongs to an assembly or joint. Reposition its mounting parts in the build.";
                 return false;
             }
@@ -121,15 +132,6 @@ namespace Protobot.Simulation {
                     reason = "The pulley would slide past the end of its axle. Reposition the axle in the build.";
                     return false;
                 }
-                float side = Mathf.Sign(travel);
-                foreach (var bore in bores.Where(bore => bore.holeData.part != part)) {
-                    float distance = side * Vector3.Dot(bore.transform.position - sleeve.transform.position, axis);
-                    if (distance < -Shaft.SeatTolerance) continue;
-                    float gap = Mathf.Max(0, distance - bore.WorldHalfDepth - sleeve.WorldHalfDepth);
-                    if (Mathf.Abs(travel) <= gap + Shaft.SeatTolerance) continue;
-                    reason = "A part on the axle blocks the pulley from sliding into the rope plane.";
-                    return false;
-                }
                 translation = travel * axis;
             }
             else if (alignment.pulley != null) {
@@ -141,6 +143,52 @@ namespace Protobot.Simulation {
                 rotation * body.transform.rotation);
             reason = null;
             return true;
+        }
+
+        internal bool RefreshWarnings(Alignment alignment) {
+            var members = pulleys.Prepend(drum).Append(EndBody)
+                .Where(body => body != null && body.gameObject.activeInHierarchy && !body.gameObject.IsDeleted()).ToArray();
+            if (alignment.body == proposedPart && members.Length == warningPoses.Count &&
+                members.All(body => warningPoses.TryGetValue(body, out var previous) && previous.Equals(body.transform.localToWorldMatrix)))
+                return false;
+
+            proposedPart = alignment.body;
+            Warnings.Clear();
+            WarningBodies.Clear();
+            IncludesProposedOverlap = false;
+            warningPoses.Clear();
+            foreach (var body in members) warningPoses.Add(body, body.transform.localToWorldMatrix);
+            Physics.SyncTransforms();
+            var shapes = new List<SimulationInterference.Shape>();
+            int node = 0;
+            foreach (var part in UnityEngine.Object.FindObjectsByType<SavedObject>(FindObjectsSortMode.None))
+                if (!part.gameObject.IsDeleted() && part.id != "Error")
+                    SimulationInterference.AddShapes(shapes, part.gameObject, node++, warningPoses.ContainsKey(part), Identity);
+            var check = new SimulationInterference(shapes.ToArray());
+            var contacts = new Dictionary<(GameObject, GameObject), MechanismSimulation.InterferenceLocation>();
+            if (proposedPart != null && TryAlignedPose(alignment, out var target, out _)) {
+                var part = proposedPart.gameObject;
+                var rotation = target.rotation * Quaternion.Inverse(part.transform.rotation);
+                var displacement = new Pose(target.position - rotation * part.transform.position, rotation);
+                check.ListOverlaps(body => body == part ? displacement : Identity, (a, b, location) => {
+                    if (a == part || b == part) Report(a, b, location);
+                });
+            }
+            int proposedCount = contacts.Count;
+            int existingAtTarget = 0;
+            check.ListOverlaps(_ => Identity, (a, b, location) => {
+                if (contacts.ContainsKey((a, b))) existingAtTarget++;
+                Report(a, b, location);
+            });
+            IncludesProposedOverlap = proposedCount > existingAtTarget;
+            Warnings.AddRange(contacts.Values);
+            return true;
+
+            void Report(GameObject a, GameObject b, MechanismSimulation.InterferenceLocation location) {
+                contacts[(a, b)] = location;
+                WarningBodies.Add(a);
+                WarningBodies.Add(b);
+            }
         }
 
         internal void Invalidate() => matrices = null;
@@ -201,7 +249,7 @@ namespace Protobot.Simulation {
 
         internal bool TryPreview(out RopeRouteGeometry.Contour preview, out string reason) {
             preview = null;
-            reason = "Pick both attachments and add at least one VEX Pulley.";
+            reason = "Pick an end attachment and add at least one VEX Pulley.";
             if (string.IsNullOrEmpty(Start.part) || EndBody == null || pulleys.Count == 0) return false;
             var parts = pulleys.Prepend(drum).Append(EndBody).ToArray();
             if (parts.Any(body => body == null || !body.gameObject.activeInHierarchy || body.gameObject.IsDeleted())) {

@@ -41,20 +41,7 @@ namespace Protobot.Simulation {
                 var restore = Identity;
                 bool moves = moving.TryGetValue(body, out var track);
                 if (moves) restore = Compose(track.start, Inverse(live));
-                var toBaseline = Matrix4x4.TRS(restore.position, restore.rotation, Vector3.one);
-                foreach (var collider in body.GetComponentsInChildren<Collider>()) {
-                    if (!collider.enabled || collider.isTrigger || collider.gameObject.layer == HoleCollider.HOLE_COLLISIONS_LAYER ||
-                        collider.GetComponentInParent<SavedObject>()?.gameObject != body) continue;
-                    var mesh = collider is MeshCollider { convex: false, sharedMesh: { isReadable: true } geometry } ? geometry : null;
-                    var meshToWorld = toBaseline * collider.transform.localToWorldMatrix;
-                    shapes.Add(new SimulationInterference.Shape {
-                        body = body, node = node.index, moves = moves, collider = collider,
-                        start = Compose(restore, new Pose(collider.transform.position, collider.transform.rotation)),
-                        bounds = mesh == null ? SimulationInterference.TransformBounds(toBaseline, collider.bounds) :
-                            SimulationInterference.TransformBounds(meshToWorld, mesh.bounds),
-                        geometry = mesh, meshToWorld = meshToWorld
-                    });
-                }
+                SimulationInterference.AddShapes(shapes, body, node.index, moves, restore);
             }
             interference = new SimulationInterference(shapes.ToArray());
             Evaluate(Time);

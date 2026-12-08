@@ -92,19 +92,7 @@ namespace Protobot.Simulation {
             var scroll = viewport.gameObject.AddComponent<ScrollRect>();
             scroll.viewport = viewport; scroll.content = content; scroll.horizontal = false; scroll.movementType = ScrollRect.MovementType.Clamped;
 
-            var center = new Vector2(.5f, .5f);
-            interferenceMarker = Rect("Interference Marker", canvasObject.transform, center, center, Vector2.zero, Vector2.zero);
-            var markerColor = new Color(1f, .43f, .23f);
-            void Tick(Vector2 position, Vector2 size) {
-                var image = Background(Rect("Reticle", interferenceMarker, center, center, position, size), markerColor);
-                image.raycastTarget = false;
-                image.gameObject.AddComponent<Outline>().effectDistance = new Vector2(1, -1);
-            }
-            Tick(new Vector2(-9, 0), new Vector2(8, 2));
-            Tick(new Vector2(9, 0), new Vector2(8, 2));
-            Tick(new Vector2(0, -9), new Vector2(2, 8));
-            Tick(new Vector2(0, 9), new Vector2(2, 8));
-            Tick(Vector2.zero, new Vector2(3, 3));
+            interferenceMarker = CreateInterferenceMarker(canvasObject.transform, "Interference Marker");
             interferenceLabel = Label(interferenceMarker, "Location Label", "", 14, new Vector2(17, 11), new Vector2(152, 22), false);
             interferenceLabel.gameObject.AddComponent<Outline>().effectDistance = new Vector2(1, -1);
             interferenceMarker.gameObject.SetActive(false);
@@ -237,24 +225,52 @@ namespace Protobot.Simulation {
         }
 
         internal void UpdateInterferenceMarker() {
-            if (canvasObject.activeSelf && tool.Current?.InterferenceMarker is { } location && tool.ViewCamera != null) {
-                var camera = tool.ViewCamera;
-                var point = camera.WorldToScreenPoint(location.Position);
+            if (canvasObject.activeSelf && tool.Current?.InterferenceMarker is { } location &&
+                PlaceInterferenceMarker(interferenceMarker, tool.ViewCamera, location.Position)) {
                 var canvasRect = (RectTransform)canvasObject.transform;
-                if (point.z >= camera.nearClipPlane && point.z <= camera.farClipPlane && camera.pixelRect.Contains(point) &&
-                    RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRect, point, null, out var local)) {
-                    interferenceMarker.localPosition = local;
-                    string caption = location.Estimated ? "Estimated interference" : "Interference";
-                    if (interferenceLabel.text != caption) interferenceLabel.text = caption;
-                    bool alignRight = local.x + 169 > canvasRect.rect.xMax;
-                    interferenceLabel.alignment = alignRight ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft;
-                    interferenceLabel.rectTransform.anchoredPosition = new Vector2(alignRight ? -169 : 17,
-                        local.y + 11 > canvasRect.rect.yMax ? -17 : 11);
-                    interferenceMarker.gameObject.SetActive(true);
-                    return;
-                }
+                var local = interferenceMarker.localPosition;
+                string caption = location.Estimated ? "Estimated interference" : "Interference";
+                if (interferenceLabel.text != caption) interferenceLabel.text = caption;
+                bool alignRight = local.x + 169 > canvasRect.rect.xMax;
+                interferenceLabel.alignment = alignRight ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft;
+                interferenceLabel.rectTransform.anchoredPosition = new Vector2(alignRight ? -169 : 17,
+                    local.y + 11 > canvasRect.rect.yMax ? -17 : 11);
+                return;
             }
             if (interferenceMarker.gameObject.activeSelf) interferenceMarker.gameObject.SetActive(false);
+        }
+
+        internal static readonly Color InterferenceColor = new(1f, .43f, .23f);
+
+        internal static RectTransform CreateInterferenceMarker(Transform canvas, string name) {
+            var center = new Vector2(.5f, .5f);
+            var marker = Rect(name, canvas, center, center, Vector2.zero, Vector2.zero);
+            Tick(new Vector2(-9, 0), new Vector2(8, 2));
+            Tick(new Vector2(9, 0), new Vector2(8, 2));
+            Tick(new Vector2(0, -9), new Vector2(2, 8));
+            Tick(new Vector2(0, 9), new Vector2(2, 8));
+            Tick(Vector2.zero, new Vector2(3, 3));
+            return marker;
+
+            void Tick(Vector2 position, Vector2 size) {
+                var image = Background(Rect("Reticle", marker, center, center, position, size), InterferenceColor);
+                image.raycastTarget = false;
+                image.gameObject.AddComponent<Outline>().effectDistance = new Vector2(1, -1);
+            }
+        }
+
+        internal static bool PlaceInterferenceMarker(RectTransform marker, Camera camera, Vector3 world) {
+            if (camera != null) {
+                var point = camera.WorldToScreenPoint(world);
+                if (point.z >= camera.nearClipPlane && point.z <= camera.farClipPlane && camera.pixelRect.Contains(point) &&
+                    RectTransformUtility.ScreenPointToLocalPointInRectangle((RectTransform)marker.parent, point, null, out var local)) {
+                    marker.localPosition = local;
+                    marker.gameObject.SetActive(true);
+                    return true;
+                }
+            }
+            marker.gameObject.SetActive(false);
+            return false;
         }
 
         private static string RopeTravel(double value) => value == 0 ? "0.00 in rope travel" :
