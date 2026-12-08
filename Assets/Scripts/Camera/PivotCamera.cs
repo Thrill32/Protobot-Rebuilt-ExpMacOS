@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using DG.Tweening;
 
@@ -85,6 +86,44 @@ namespace Protobot {
         public void MoveFocusPosition(Vector3 newFocusPos) {
             panPos = newFocusPos;
             transform.DOMove(newFocusPos, 0.4f);
+        }
+
+        internal void Frame(IEnumerable<MeshRenderer> renderers) {
+            var viewRotation = camera.transform.rotation;
+            var inverseRotation = Quaternion.Inverse(viewRotation);
+            var framed = new Bounds();
+            bool hasBounds = false;
+            foreach (var renderer in renderers) {
+                if (renderer.forceRenderingOff) continue;
+                var bounds = renderer.localBounds;
+                var localToWorld = renderer.localToWorldMatrix;
+                for (int corner = 0; corner < 8; corner++) {
+                    var local = bounds.center + Vector3.Scale(bounds.extents, new Vector3(
+                        (corner & 1) == 0 ? -1 : 1,
+                        (corner & 2) == 0 ? -1 : 1,
+                        (corner & 4) == 0 ? -1 : 1));
+                    var point = inverseRotation * localToWorld.MultiplyPoint3x4(local);
+                    if (hasBounds) framed.Encapsulate(point);
+                    else {
+                        framed = new Bounds(point, Vector3.zero);
+                        hasBounds = true;
+                    }
+                }
+            }
+            if (!hasBounds) return;
+
+            const float viewportFill = .8f;
+            var extents = framed.extents;
+            float halfHeight = Mathf.Max(extents.y, extents.x / camera.aspect) / viewportFill;
+            float clearance = camera.nearClipPlane + .01f;
+            bool isOrtho = projectionSwitcher != null && projectionSwitcher.isOrtho;
+            // Main's orthographic size tracks half the pivot distance.
+            float distance = isOrtho ? Mathf.Max(2f * halfHeight, extents.z + clearance)
+                : extents.z + Mathf.Max(halfHeight / Mathf.Tan(camera.fieldOfView * .5f * Mathf.Deg2Rad), clearance);
+
+            transform.DOKill();
+            camera.transform.DOKill();
+            SetTransform(viewRotation * framed.center, lookAngle, -Mathf.Clamp(distance, .5f, 1000f));
         }
 
         //ZOOM

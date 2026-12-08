@@ -163,6 +163,7 @@ Escape unwinds one level per press. Native dialogs and rebinding own their cance
 | `/` during G/R or placement/Move/G → H rotation | Open relative numeric entry on the current axis; press again for a global value, then again to return to mouse control |
 | `/` during unconstrained G | Enter a global `X, Y, Z` position directly; slash again returns to mouse control |
 | `H` outside grab | Toggle grid visibility |
+| `F` / Focus button | Frame the selected parts or connected assembly, or frame the whole build when selection is empty |
 | `J` | Toggle holes only |
 | Hold `Ctrl` (Bypass Snap) | Temporarily bypass snapping |
 | Hold `Ctrl` (Select Multiple) while clicking parts or using box selection | Add parts or connected assemblies to the selection; an empty additive box keeps the current selection. Without the modifier, a box replaces the selection, or clears it when empty. |

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using DG.Tweening;
 using Protobot;
 using Protobot.InputEvents;
+using Protobot.SelectionSystem;
 using Protobot.Tools;
 using Protobot.UI;
 using UnityEditor;
@@ -109,6 +110,7 @@ namespace ProtobotEditorTools {
                 "A legacy camera sensitivity slider remains in the Camera category.");
 
             var pivot = Object.FindFirstObjectByType<PivotCamera>();
+            await CheckFraming(pivot);
             pivot.SetTransform(Vector3.zero, new Vector3(10f, 20f, 0f), -10f);
             var beforeOrbit = pivot.transform.rotation;
             pivot.OrbitControl(new Vector2(2f, 3f));
@@ -160,7 +162,65 @@ namespace ProtobotEditorTools {
                 if (had) LocalPreferences.SetString(test.PreferenceKey, previous); else LocalPreferences.DeleteKey(test.PreferenceKey);
                 LocalPreferences.Save();
             }
-            Debug.Log("Camera navigation smoke passed: immediate orbit/pan/zoom, compact numeric UI, per-field defaults, persistence, scrolling, keyboard focus and modal ownership.");
+            Debug.Log("Camera navigation smoke passed: selection/build framing, immediate orbit/pan/zoom, compact numeric UI, per-field defaults, persistence, scrolling, keyboard focus and modal ownership.");
+        }
+
+        private static async Task CheckFraming(PivotCamera pivot) {
+            var manager = GameObject.Find("Primary Selection Manager").GetComponent<SelectionManager>();
+            var button = GameObject.Find("Focus Button").GetComponent<Button>();
+            var projection = pivot.GetComponent<ProjectionSwitcher>();
+            var first = PartsManager.GeneratePart("PLTE-3-3", new Vector3(50, 30, 20), Quaternion.identity);
+            var second = PartsManager.GeneratePart("PLTE-3-3", new Vector3(70, 30, 25), Quaternion.Euler(0, 35, 15));
+            var preview = PartsManager.GeneratePart("PLTE-3-3", new Vector3(500, 30, 20), Quaternion.identity);
+            preview.layer = Placement.PLACEMENT_LAYER;
+            try {
+                pivot.SetTransform(Vector3.zero, new Vector3(12, 25, 0), -2);
+                var orientation = pivot.transform.rotation;
+                var selected = new ObjectSelection { gameObject = first, individual = true };
+                manager.SetCurrent(selected, true, true);
+                button.onClick.Invoke();
+                Require(manager.current == selected, "Framing changed the active selection.");
+                InFrame(first);
+                float selectionDistance = -pivot.focusDistance;
+                manager.ClearCurrent(bypassConditions: true);
+                EventSystem.current.SetSelectedGameObject(null);
+                InputSystem.QueueStateEvent(Keyboard.current, new KeyboardState(Key.F));
+                await Frames();
+                InputSystem.QueueStateEvent(Keyboard.current, new KeyboardState());
+                await Frames();
+                Require(-pivot.focusDistance > selectionDistance && -pivot.focusDistance < 100 &&
+                    Quaternion.Angle(orientation, pivot.transform.rotation) < .01f,
+                    "F did not frame the complete build while retaining the view and excluding placement previews.");
+                InFrame(first);
+                InFrame(second);
+
+                pivot.SetTransform(Vector3.zero, Vector3.zero, -1);
+                projection.SwitchToOrtho(0);
+                await Frames();
+                button.onClick.Invoke();
+                await Frames();
+                InFrame(first);
+                InFrame(second);
+            }
+            finally {
+                projection.SwitchToPers(0);
+                manager.ClearCurrent(bypassConditions: true);
+                Object.Destroy(first); Object.Destroy(second); Object.Destroy(preview);
+            }
+
+            void InFrame(GameObject part) {
+                foreach (var renderer in MeshCombiner.GetRenderers(new[] { part })) {
+                    var bounds = renderer.localBounds;
+                    for (int i = 0; i < 8; i++) {
+                        var corner = bounds.center + Vector3.Scale(bounds.extents,
+                            new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                        var point = pivot.camera.WorldToViewportPoint(renderer.localToWorldMatrix.MultiplyPoint3x4(corner));
+                        Require(point.x > .05f && point.x < .95f && point.y > .05f && point.y < .95f &&
+                            point.z >= pivot.camera.nearClipPlane && point.z < pivot.camera.farClipPlane,
+                            "Framing left visible part geometry outside the padded viewport.");
+                    }
+                }
+            }
         }
 
         private static async Task CheckPreferencesScrolling(PreferencesCategoryScroller scroller, NumericPreferenceField field) {

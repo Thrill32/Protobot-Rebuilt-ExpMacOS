@@ -26569,7 +26569,7 @@ MonoBehaviour:
   m_EditorClassIdentifier:
   dir: 0
   tooltipRef: {fileID: 750803978}
-  text: Focus
+  text: Frame selection or build
 --- !u!114 &1194059942
 MonoBehaviour:
   m_ObjectHideFlags: 0
