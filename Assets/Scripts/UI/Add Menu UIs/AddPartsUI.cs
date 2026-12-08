@@ -1,4 +1,4 @@
-using System.Collections;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
@@ -26,6 +26,8 @@ namespace Protobot.UI {
         private int toggleCount => partDisplayToggleGroup.ActiveToggles().Count<Toggle>();
         private int prevToggleCount;
         private bool started;
+        private ScrollRect partScroll;
+        private static readonly char[] SearchSeparators = { ' ', '\t', '\r', '\n', '-', '_' };
 
         [Space(10)]
 
@@ -59,6 +61,7 @@ namespace Protobot.UI {
 
         void Start() {
             PartDisplayUI.OnChangeSelected += SelectPartDisplay;
+            partScroll = partUIsContainer.GetComponentInParent<ScrollRect>();
 
             groupDropdown.onValueChanged.AddListener(index => {
                 string group = groupDropdown.options[index].text;
@@ -105,18 +108,21 @@ namespace Protobot.UI {
 
         public void DisplaySearchResults() {
             searchToggle.isOn = true;
-            string search = searchText.text.ToLower();
-            List<PartType> searchList = PartsManager.partTypes.Where(p => 
-                CompareSearch(search, p.name)
-                && p.group != PartType.PartGroup.None).ToList();
-                
-            UpdateDisplayedParts(searchList);
-
+            prevSearch = searchText.text;
+            var terms = prevSearch.Split(SearchSeparators, StringSplitOptions.RemoveEmptyEntries);
+            var results = PartsManager.partTypes
+                .Where(part => part.group != PartType.PartGroup.None && MatchesSearch(part, terms)).ToList();
+            UpdateDisplayedParts(results);
         }
 
-        public bool CompareSearch(string search, string compare) {
-            compare = compare.ToLower();
-            return (search.Contains(compare) || compare.Contains(search));
+        private static bool MatchesSearch(PartType part, string[] terms) {
+            if (terms.Length == 0) return true;
+            var words = (part.name + " " + part.id).Split(SearchSeparators, StringSplitOptions.RemoveEmptyEntries);
+            // In a multi-word query, a one-letter qualifier such as C or U
+            // must match on its own so it can distinguish channel families.
+            return terms.All(term => words.Any(word => term.Length == 1 && terms.Length > 1
+                ? string.Equals(word, term, StringComparison.OrdinalIgnoreCase)
+                : word.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0));
         }
 
         public void DestroyDisplayedParts() {
@@ -151,6 +157,10 @@ namespace Protobot.UI {
                 newToggle.group = partDisplayToggleGroup;
             }
             partUIsContainer.sizeDelta = new Vector2(partUIsContainer.sizeDelta.x, Mathf.Max(0, partsToDisplay.Count * (partUI.GetComponent<RectTransform>().sizeDelta.y + spacing) - spacing));
+            if (partScroll != null) {
+                partScroll.StopMovement();
+                partScroll.verticalNormalizedPosition = 1;
+            }
             if (partsToDisplay.Count == 0)
                 SetEmptyListText(searchToggle.isOn ? EmptySearchMessage : "No parts to display.");
         }

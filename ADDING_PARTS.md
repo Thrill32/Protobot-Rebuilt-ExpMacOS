@@ -54,7 +54,7 @@ The numbered asset subfolders organize the project. UI categories come from `Par
 
 `AddPartsUI` builds rows dynamically using its serialized row prefab. Each row shows the definition GameObject's name and `PartType.icon`. Selecting its toggle raises `PartDisplayUI.OnChangeSelected`, which `AddPropertiesUI` subscribes to. Main wires deselecting the last catalog row to `Placement.StopPlacing`, and stopping placement back to catalog deselection.
 
-Search is case-insensitive and compares the query with the definition's name using substring checks in either direction. It does not search saved IDs or individual parameter values. Search excludes `PartGroup.None`. Category browsing filters by the enum name. Both results then pass through [GameElementPreferences.IsVisible](Assets/Scripts/Settings/GameElementPreferences.cs). That method hides specific older game-element IDs according to Preferences while leaving their definitions registered, so saved builds can still load them.
+Search matches every term case-insensitively against words in the display name and family ID. Word order, spaces, hyphens and underscores are interchangeable, and partial words work. Single-letter terms in a multiword query match whole words, so “c channel” and “u channel” find different families. Search operates on part families and excludes `PartGroup.None`. Category browsing filters by the enum name, and a refreshed list starts at its first row. Both results then pass through [GameElementPreferences.IsVisible](Assets/Scripts/Settings/GameElementPreferences.cs). That method hides specific older game-element IDs according to Preferences while leaving their definitions registered, so saved builds can still load them.
 
 ## Definitions, variants and saved identity
 
