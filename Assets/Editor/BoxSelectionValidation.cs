@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using Protobot;
+using Protobot.Builds;
 using Protobot.InputEvents;
 using Protobot.SelectionSystem;
+using Protobot.StateSystems;
 using Protobot.UI;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -48,7 +50,7 @@ namespace ProtobotEditorTools {
             SessionState.SetBool(SmokeKey, false);
             try {
                 Check();
-                Debug.Log("Box selection validation passed: release-time default/rebound grouping bypass, additive selection, overlapping groups, repeated/empty boxes, hole scope, cancellation, UI boundaries and bounded tiny/large sliced rendering.");
+                Debug.Log("Box selection validation passed: release-time default/rebound grouping bypass, additive selection and hole anchors, undo/redo, overlapping groups, repeated/empty boxes, cancellation, UI boundaries and bounded tiny/large sliced rendering.");
                 EditorApplication.Exit(0);
             }
             catch (Exception exception) { Debug.LogException(exception); EditorApplication.Exit(1); }
@@ -101,8 +103,8 @@ namespace ProtobotEditorTools {
                 Press(Key.LeftCtrl); DragEmpty(); Require(manager.current == null, "An empty additive box created a selection.");
                 Drag(1); Expect(parts[1]);
 
-                // A hole selected individually must remain individually scoped
-                // when a box is added, even after its shared face is hidden.
+                // The current box owns grouping scope, while an additive box
+                // keeps the original hole face for placement and transfers.
                 var collider = parts[0].GetComponentInChildren<HoleCollider>();
                 var face = Get<HoleFace>(manager.GetComponent<HoleFaceResponseSelector>(), "selectHoleFace");
                 manager.SetCurrent(new HoleSelection {
@@ -111,6 +113,23 @@ namespace ProtobotEditorTools {
                 }, true, true);
                 Drag(1); Expect(parts[0], parts[1]);
                 Require(!manager.current.individual, "A box inherited grouping bypass from a prior hole selection.");
+                var anchored = ((MultiSelection)manager.current).placementHole;
+                Require(anchored?.Hole == collider.holeData && face.gameObject.activeSelf &&
+                    Vector3.Dot(anchored.Direction, collider.transform.forward) > .999f,
+                    "An additive box dropped the selected hole, its face direction or its marker.");
+                Drag(2); Expect(parts);
+                Require(((MultiSelection)manager.current).placementHole == anchored, "A repeated additive box replaced the anchor.");
+                var build = BuildTransfer.Capture(manager.current);
+                Require(build?.placementAnchor?.hole == true && build.parts.Length == 3,
+                    "The box anchor did not survive capture for copying or export.");
+                Press(); Drag(1); Expect(parts[1]);
+                Require(((MultiSelection)manager.current).placementHole == null && !face.gameObject.activeSelf,
+                    "A replacement box retained the previous hole anchor.");
+                StateSystem.instance.Undo(); Expect(parts);
+                Require(((MultiSelection)manager.current).placementHole == anchored && face.gameObject.activeSelf,
+                    "Undo did not restore the anchored box selection.");
+                StateSystem.instance.Redo(); Expect(parts[1]);
+                Require(!face.gameObject.activeSelf, "Redo left the anchor marker visible after replacement.");
 
                 multiple.defaultAction.Disable();
                 multiple.rebindAction.action.AddBinding(keyboard.f8Key.path);

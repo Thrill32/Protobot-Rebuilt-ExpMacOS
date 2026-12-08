@@ -51,6 +51,13 @@ namespace Protobot.SelectionSystem {
             var selection = new MultiSelection(this, combined.ToList()) {
                 individual = individual
             };
+            var anchor = previous switch {
+                HoleSelection hole => SelectedHoleAnchor.From(hole),
+                MultiSelection multi => multi.placementHole,
+                _ => null
+            };
+            if (anchor?.IsValid == true && combined.Contains(anchor.Hole.part))
+                selection.placementHole = anchor;
             setEvent?.Invoke(selection);
         }
 
