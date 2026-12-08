@@ -162,7 +162,7 @@ namespace ProtobotEditorTools {
                 if (had) LocalPreferences.SetString(test.PreferenceKey, previous); else LocalPreferences.DeleteKey(test.PreferenceKey);
                 LocalPreferences.Save();
             }
-            Debug.Log("Camera navigation smoke passed: selection/build framing, immediate orbit/pan/zoom, compact numeric UI, per-field defaults, persistence, scrolling, keyboard focus and modal ownership.");
+            Debug.Log("Camera navigation smoke passed: animated selection/build framing, immediate orbit/pan/zoom, compact numeric UI, per-field defaults, persistence, scrolling, keyboard focus and modal ownership.");
         }
 
         private static async Task CheckFraming(PivotCamera pivot) {
@@ -174,12 +174,27 @@ namespace ProtobotEditorTools {
             var preview = PartsManager.GeneratePart("PLTE-3-3", new Vector3(500, 30, 20), Quaternion.identity);
             preview.layer = Placement.PLACEMENT_LAYER;
             try {
-                pivot.SetTransform(Vector3.zero, new Vector3(12, 25, 0), -2);
+                pivot.SetTransform(Vector3.zero, new Vector3(12, 32, 0), -8);
                 var orientation = pivot.transform.rotation;
                 var selected = new ObjectSelection { gameObject = first, individual = true };
                 manager.SetCurrent(selected, true, true);
                 button.onClick.Invoke();
                 Require(manager.current == selected, "Framing changed the active selection.");
+                Require(pivot.moving && pivot.focusPosition == Vector3.zero && pivot.focusDistance == -8f,
+                    "Focus jumped to the framing pose instead of starting a transition.");
+                await Frames();
+                Require(pivot.moving && pivot.focusPosition != Vector3.zero && pivot.focusDistance != -8f,
+                    "Focus did not animate both the pivot and zoom.");
+                var interruptedPosition = pivot.focusPosition;
+                float expectedZoom = PivotCamera.CalculateZoomDistance(-pivot.focusDistance, 120f, 1f, pivot.invertZoom);
+                pivot.ZoomControl(120f);
+                await Frames();
+                Require(!pivot.moving && pivot.focusPosition == interruptedPosition,
+                    "The focus transition continued after manual zoom.");
+                Near(-pivot.focusDistance, expectedZoom, "Manual zoom did not start from the visible focus distance.");
+
+                button.onClick.Invoke();
+                await FinishFraming();
                 InFrame(first);
                 float selectionDistance = -pivot.focusDistance;
                 manager.ClearCurrent(bypassConditions: true);
@@ -188,17 +203,18 @@ namespace ProtobotEditorTools {
                 await Frames();
                 InputSystem.QueueStateEvent(Keyboard.current, new KeyboardState());
                 await Frames();
+                await FinishFraming();
                 Require(-pivot.focusDistance > selectionDistance && -pivot.focusDistance < 100 &&
                     Quaternion.Angle(orientation, pivot.transform.rotation) < .01f,
                     "F did not frame the complete build while retaining the view and excluding placement previews.");
                 InFrame(first);
                 InFrame(second);
 
-                pivot.SetTransform(Vector3.zero, Vector3.zero, -1);
+                pivot.SetTransform(Vector3.zero, orientation.eulerAngles, -1);
                 projection.SwitchToOrtho(0);
                 await Frames();
                 button.onClick.Invoke();
-                await Frames();
+                await FinishFraming();
                 InFrame(first);
                 InFrame(second);
             }
@@ -206,6 +222,16 @@ namespace ProtobotEditorTools {
                 projection.SwitchToPers(0);
                 manager.ClearCurrent(bypassConditions: true);
                 Object.Destroy(first); Object.Destroy(second); Object.Destroy(preview);
+            }
+
+            async Task FinishFraming() {
+                Require(pivot.moving, "Focus did not start a camera transition.");
+                double deadline = EditorApplication.timeSinceStartup + 5;
+                while (pivot.moving) {
+                    Require(EditorApplication.timeSinceStartup < deadline, "Focus did not settle.");
+                    await Frames(1);
+                }
+                await Frames();
             }
 
             void InFrame(GameObject part) {

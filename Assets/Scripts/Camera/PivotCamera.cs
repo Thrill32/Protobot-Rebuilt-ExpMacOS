@@ -28,6 +28,7 @@ namespace Protobot {
 
         [CacheComponent] private ProjectionSwitcher projectionSwitcher;
         private IPivotCameraInput[] inputs;
+        private Sequence focusTween;
         private float zoomDistance;
         public bool invertZoom = false;
         public float snapSensitivity;
@@ -69,6 +70,7 @@ namespace Protobot {
         }
 
         public void SetTransform(Vector3 newPos, Vector3 newAngle, float newDistance) {
+            focusTween?.Kill();
             transform.position = newPos;
 
             transform.eulerAngles = newAngle;
@@ -83,9 +85,23 @@ namespace Protobot {
             panPos = transform.position;
         }
 
-        public void MoveFocusPosition(Vector3 newFocusPos) {
-            panPos = newFocusPos;
-            transform.DOMove(newFocusPos, 0.4f);
+        public void MoveFocusPosition(Vector3 newFocusPos) => AnimateFocus(newFocusPos);
+
+        private void AnimateFocus(Vector3 position, float? cameraZ = null) {
+            const float duration = 0.4f;
+            transform.DOKill();
+            camera.transform.DOKill();
+            orbitRot = transform.eulerAngles;
+
+            // Keep the pivot and zoom in one transition so navigation can interrupt both.
+            var transition = DOTween.Sequence().SetTarget(transform).SetLink(gameObject)
+                .Join(transform.DOMove(position, duration));
+            if (cameraZ.HasValue)
+                transition.Join(camera.transform.DOLocalMoveZ(cameraZ.Value, duration));
+            focusTween = transition.OnUpdate(() => {
+                panPos = transform.position;
+                zoomDistance = -cameraPosition.z;
+            }).OnKill(() => focusTween = null);
         }
 
         internal void Frame(IEnumerable<MeshRenderer> renderers) {
@@ -121,13 +137,12 @@ namespace Protobot {
             float distance = isOrtho ? Mathf.Max(2f * halfHeight, extents.z + clearance)
                 : extents.z + Mathf.Max(halfHeight / Mathf.Tan(camera.fieldOfView * .5f * Mathf.Deg2Rad), clearance);
 
-            transform.DOKill();
-            camera.transform.DOKill();
-            SetTransform(viewRotation * framed.center, lookAngle, -Mathf.Clamp(distance, .5f, 1000f));
+            AnimateFocus(viewRotation * framed.center, -Mathf.Clamp(distance, .5f, 1000f));
         }
 
         //ZOOM
         public void ZoomControl(float input) {
+            focusTween?.Kill();
             zoomDistance = CalculateZoomDistance(zoomDistance, input, 1f, invertZoom);
             camera.transform.DOKill();
             Vector3 newPos = cameraPosition;
