@@ -158,7 +158,7 @@ namespace Protobot.Collaboration {
                 expected = transaction.expected, writes = transaction.writes, deletes = transaction.deletes, expectedChains = transaction.expectedChains,
                 chainWrites = transaction.chainWrites, chainDeletes = transaction.chainDeletes, assetWrites = refs };
             byte[] payload;
-            try { payload = LocalJson.Encode(metadata, maximum, cancellation); }
+            try { payload = LocalJson.EncodeWire(metadata, maximum, cancellation); }
             catch (CollaborationException error) when (error.Code == "local-serialization-limit") { throw new CollaborationException("edit-byte-limit"); }
             CheckEditGeometry(transaction);
             await PrepareUploadsAsync(assets.Where(GeometryTransfer.HasGeometry).ToArray(), upload: true, cancellation).ConfigureAwait(false);

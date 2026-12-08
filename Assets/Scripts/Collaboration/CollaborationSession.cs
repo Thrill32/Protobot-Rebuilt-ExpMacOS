@@ -40,6 +40,7 @@ namespace Protobot {
         private Task releasePending = Task.CompletedTask;
         private Task reservationPending = Task.CompletedTask;
         private Task hostShutdown = Task.CompletedTask;
+        private Task reconnectTask = Task.CompletedTask;
         private readonly Dictionary<string, (SelectionManager manager, string[] ids)> selectAfterApply = new();
         private long previewSequence;
         private long lastSubmittedRevision;
@@ -363,7 +364,9 @@ namespace Protobot {
                 if (hadPrediction) InteractionFeedback.Notify(status);
                 CollaborationScene.ApplyParts(committed.parts.Where(part => Array.IndexOf(affected, part.id) >= 0));
             });
-            connected.PendingResolved += message => Enqueue(() => status = "Pending edit outcome checked. Reconnect to synchronize the accepted build.");
+            connected.PendingResolved += message => Enqueue(() => {
+                if (client == connected) status = "Pending edit outcome checked. Reconnect to synchronize the accepted build.";
+            });
         }
 
         private bool Enqueue(Action action, int bytes = 0) {
@@ -865,12 +868,21 @@ namespace Protobot {
         }
         public static void LeaveForFileOpen() { if (IsShared && !IsApplying) instance.Detach(); }
         private void Detach() {
+            var previous = client;
+            bool keepAccess = previous?.PendingCount > 0;
+            if (!reconnectTask.IsCompleted && connectionAttempt != null) {
+                CancelConnection();
+                connectionAttempt = null;
+                busy = false;
+            }
             submitting = false;
             CancelTools(); CancelPose();
             StopOptimisticEdits(keepUnresolved: false);
             if (committed != null) CollaborationScene.ApplyParts(committed.parts);
-            var previous = client; client = null;
-            var owned = host; host = null; hostShutdown = LeaveAndStop(previous, owned);
+            client = null;
+            var owned = host; host = null;
+            hostShutdown = LeaveAndStop(previous, owned, reconnectTask, keepAccess);
+            lock (queueGate) { main.Clear(); queuedBytes = 0; latestPresence = null; presenceClient = null; }
             hostedRoom = null;
             committed = null; participants = Array.Empty<Participant>(); ClearGhosts(); status = "Continuing offline.";
             submitting = reserving = sendingPreview = renewingLease = false;
@@ -880,39 +892,49 @@ namespace Protobot {
             RefreshRecoveredRooms();
         }
         private static async Task LeaveAndDispose(CollaborationClient previous) { try { await previous.LeaveAsync(); } catch { } finally { previous.Dispose(); } }
-        private static async Task LeaveAndStop(CollaborationClient previous, CollaborationHost owned) {
-            try { if (previous != null) await LeaveAndDispose(previous); }
+        private static async Task LeaveAndStop(CollaborationClient previous, CollaborationHost owned, Task reconnect, bool keepAccess) {
+            try {
+                await reconnect;
+                if (keepAccess) previous.Dispose();
+                else if (previous != null) await LeaveAndDispose(previous);
+            }
             finally { if (owned != null) await owned.StopAsync(); }
         }
         private Task ReconnectAsync() => ReconnectCoreAsync(false);
-        private async Task ReconnectCoreAsync(bool acceptReplacement) {
-            if (AdmissionCooldownSeconds > 0) return;
-            if (client == null || busy) return;
+        private Task ReconnectCoreAsync(bool acceptReplacement) {
+            if (client == null || busy || AdmissionCooldownSeconds > 0) return Task.CompletedTask;
             var attempt = BeginConnection(acceptReplacement ? "Resynchronizing replaced room…" : "Reconnecting to room…");
+            return reconnectTask = RunReconnectAsync(client, host, attempt, acceptReplacement);
+        }
+
+        private async Task RunReconnectAsync(CollaborationClient connection, CollaborationHost owned, ConnectionAttempt attempt, bool acceptReplacement) {
             try {
                 StopOptimisticEdits(keepUnresolved: !acceptReplacement);
                 if (acceptReplacement) { CancelTools(); CancelPose(); ClearGhosts(); }
-                await client.PrepareReconnectAsync();
+                await connection.PrepareReconnectAsync();
                 attempt.Token.ThrowIfCancellationRequested();
-                await client.SetNetworkPolicyAsync(host != null ? NetworkPolicy.Direct : await SelectedNetworkAsync(attempt.Token), attempt.Token);
-                if (host != null && !host.IsRunning) await host.RestartAsync(attempt.Token);
-                await client.JoinAsync(displayName, cancellation: attempt.Token, progress: attempt, acceptReplacement: acceptReplacement);
+                await connection.SetNetworkPolicyAsync(owned != null ? NetworkPolicy.Direct : await SelectedNetworkAsync(attempt.Token), attempt.Token);
+                attempt.Token.ThrowIfCancellationRequested();
+                if (owned != null && !owned.IsRunning) await owned.RestartAsync(attempt.Token);
+                attempt.Token.ThrowIfCancellationRequested();
+                await connection.JoinAsync(displayName, cancellation: attempt.Token, progress: attempt, acceptReplacement: acceptReplacement);
                 attempt.Token.ThrowIfCancellationRequested();
                 submitting = reserving = sendingPreview = renewingLease = false;
                 lock (queueGate) { main.Clear(); queuedBytes = 0; latestPresence = null; presenceClient = null; }
                 StopOptimisticEdits(keepUnresolved: false);
-                committed = client.Snapshot;
+                committed = connection.Snapshot;
                 if (acceptReplacement) selectAfterApply.Clear();
                 applying = true; try { CollaborationScene.Load(committed); } finally { applying = false; }
-                var outcomes = client.RecoveryMessages.Select(message => FriendlyStatus(message)).ToArray();
+                var outcomes = connection.RecoveryMessages.Select(message => FriendlyStatus(message)).ToArray();
                 status = (acceptReplacement ? "New room generation synchronized. Local file state remains independent. " : "Reconnected and synchronized. ") + string.Join(" ", outcomes);
             }
             catch (OperationCanceledException) when (attempt.Token.IsCancellationRequested) {
-                await client.PrepareReconnectAsync();
+                await connection.PrepareReconnectAsync();
+                if (connectionAttempt != attempt) return;
                 lock (queueGate) { main.Clear(); queuedBytes = 0; latestPresence = null; presenceClient = null; }
                 status = "Reconnect canceled. The last accepted build and pending outcomes are kept. Retry reconnect to synchronize.";
             }
-            catch (Exception error) { if (!closing) Report(error); }
+            catch (Exception error) { if (!closing && connectionAttempt == attempt) Report(error); }
             finally { EndConnection(attempt); }
         }
 

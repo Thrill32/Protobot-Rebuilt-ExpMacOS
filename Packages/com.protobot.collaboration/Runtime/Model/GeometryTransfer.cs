@@ -143,9 +143,19 @@ namespace Protobot.Collaboration {
         public const int MetadataBytes = 8 * GeometryTransfer.MiB;
         public const int MaxBytes = GeometryTransfer.MaxRoomBytes + MetadataBytes;
         public static byte[] Encode<T>(T value, int maximum = MaxBytes, CancellationToken cancellation = default) {
+            return Encode(value, maximum, cancellation, wireNumbers: false);
+        }
+        internal static byte[] EncodeWire<T>(T value, int maximum, CancellationToken cancellation) =>
+            Encode(value, maximum, cancellation, wireNumbers: true);
+        private static byte[] Encode<T>(T value, int maximum, CancellationToken cancellation, bool wireNumbers) {
             cancellation.ThrowIfCancellationRequested();
             using (var stream = new LimitedStream(maximum, cancellation)) {
-                try { Serializer<T>().WriteObject(stream, value); return stream.ToArray(); }
+                try {
+                    var serializer = Serializer<T>();
+                    if (wireNumbers) WireJson.Write(stream, serializer, value);
+                    else serializer.WriteObject(stream, value);
+                    return stream.ToArray();
+                }
                 // Mono's serializer can wrap exceptions thrown by the output stream.
                 // Preserve our own bounded-write failure without exposing serializer text.
                 catch (Exception) when (stream.Exceeded) { throw new CollaborationException("local-serialization-limit"); }

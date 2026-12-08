@@ -365,7 +365,10 @@ namespace Protobot.Collaboration {
                 lock (gate) { pending.Remove(operationId); if (pending.Count == 0) pendingGeneration = null; SaveRecovery(); }
                 return receipt;
             }
-            catch { if (ConnectionEpoch == epoch) Freeze("Connection interrupted; pending outcome must be resolved by reconnecting."); throw; }
+            catch (Exception error) {
+                if (ConnectionEpoch == epoch) Freeze(WireFailure.Code(error));
+                throw;
+            }
         }
 
         private async Task<Receipt> ReadReceiptAsync(string operationId, string generation, CancellationToken cancellation) {
@@ -507,12 +510,19 @@ namespace Protobot.Collaboration {
         }
 
         private void Freeze(string reason) {
-            DiagnosticEvent(DiagnosticExport.SafeCode(reason));
-            if (reason == "membership-revoked") IsMembershipRevoked = true;
-            if (reason == "room-replaced") RequiresResynchronization = true;
-            if (IsMembershipRevoked) reason = "membership-revoked";
-            bool notify = IsConnected; IsConnected = false; lifetime?.Cancel();
-            lock (gate) advanced.TrySetResult(true);
+            bool notify;
+            lock (gate) {
+                if (reason == "membership-revoked") IsMembershipRevoked = true;
+                if (reason == "room-replaced") RequiresResynchronization = true;
+                if (IsMembershipRevoked) reason = "membership-revoked";
+                notify = IsConnected;
+                IsConnected = false;
+                // A failed wait for the accepted revision can follow the event
+                // pump's failure. Keep the original reason for diagnostics.
+                if (notify) DiagnosticEvent(reason);
+                advanced.TrySetResult(true);
+            }
+            lifetime?.Cancel();
             if (notify) Disconnected?.Invoke(reason);
         }
         public void Suspend(string reason) => Freeze(reason);

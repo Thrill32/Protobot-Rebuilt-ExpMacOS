@@ -30,6 +30,7 @@ namespace ProtobotEditorTools {
         public static void OptimisticSmoke() => OpenMain("optimistic");
 
         public static void EditRefusalSmoke() => OptimisticSmoke();
+        public static void OrdinaryEditSmoke() => OpenMain("ordinary");
 
         private static void OpenMain(string scenario) {
             EditorSceneManager.OpenScene("Assets/Scenes/Main.unity", OpenSceneMode.Single);
@@ -59,7 +60,8 @@ namespace ProtobotEditorTools {
             EditorApplication.update -= Tick;
             SessionState.SetBool(Key, false);
             try {
-                if (SessionState.GetString(Key + ".Scenario", "large") == "optimistic") await CollaborationEditRefusalProbe.RunAsync();
+                if (SessionState.GetString(Key + ".Scenario", "large") == "ordinary") await CollaborationEditRefusalProbe.RunAsync(ordinary: true);
+                else if (SessionState.GetString(Key + ".Scenario", "large") == "optimistic") await CollaborationEditRefusalProbe.RunAsync();
                 else await Check();
                 EditorApplication.Exit(0);
             }

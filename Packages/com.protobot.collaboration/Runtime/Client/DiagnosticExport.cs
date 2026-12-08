@@ -69,7 +69,8 @@ namespace Protobot.Collaboration {
             "registered-room-storage-version-mismatch", "registered-room-identity-mismatch", "invalid-room-registration", "registry-link-refused",
             "duplicate-room-identity", "offline", "room-storage-version-mismatch", "incompatible-room", "room-full", "server-rejected-request",
             "invalid-server-response", "tls-trust-or-name-failed", "dns-failed", "connection-refused", "network-unreachable", "request-timeout",
-            "websocket-unavailable", "http-connection-failed", "event-stream-disconnected"
+            "websocket-unavailable", "http-connection-failed", "event-stream-disconnected",
+            "document-hash-mismatch", "revision-gap"
         };
         public static string Code(Exception error) => error is OperationCanceledException ? "canceled" :
             error is CollaborationException known && Codes.Contains(known.Code ?? "") ? known.Code : ConnectionDoctor.Code(error);

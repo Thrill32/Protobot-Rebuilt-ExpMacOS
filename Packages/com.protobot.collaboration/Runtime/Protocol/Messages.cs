@@ -255,14 +255,27 @@ namespace Protobot.Collaboration {
         public const int MaxMessageBytes = 4 * 1024 * 1024;
         public static byte[] Encode<T>(T value) {
             using (var stream = new MemoryStream()) {
-                new DataContractJsonSerializer(typeof(T)).WriteObject(stream, value);
+                Write(stream, new DataContractJsonSerializer(typeof(T)), value);
                 return stream.ToArray();
             }
         }
+        internal static void Write<T>(Stream stream, DataContractJsonSerializer serializer, T value) {
+#if UNITY_5_3_OR_NEWER
+            using (var writer = new WireNumberWriter(JsonReaderWriterFactory.CreateJsonWriter(stream, Encoding.UTF8, false)))
+                serializer.WriteObject(writer, value);
+#else
+            serializer.WriteObject(stream, value);
+#endif
+        }
         public static T Decode<T>(byte[] bytes) {
             if (bytes == null || bytes.Length > MaxMessageBytes) throw new CollaborationException("message-too-large");
+#if UNITY_5_3_OR_NEWER
+            using (var reader = new WireNumberReader(JsonReaderWriterFactory.CreateJsonReader(bytes, System.Xml.XmlDictionaryReaderQuotas.Max)))
+                return (T)new DataContractJsonSerializer(typeof(T)).ReadObject(reader);
+#else
             using (var stream = new MemoryStream(bytes))
                 return (T)new DataContractJsonSerializer(typeof(T)).ReadObject(stream);
+#endif
         }
         public static T Clone<T>(T value) => Decode<T>(Encode(value));
         public static string Text<T>(T value) => Encoding.UTF8.GetString(Encode(value));

@@ -105,8 +105,10 @@ namespace ProtobotEditorTools {
                 relay.Hold(); Invoke(session, "RefreshUI"); await Click(session, "Reconnect"); await Until(() => relay.Partial.Task.IsCompleted);
                 InputSystem.QueueStateEvent(Keyboard.current, new KeyboardState(UnityEngine.InputSystem.Key.Escape)); await Task.Delay(80);
                 InputSystem.QueueStateEvent(Keyboard.current, new KeyboardState()); await Until(() => !Get<bool>(session, "busy"));
-                Require(!client.IsConnected && !Get<bool>(session, "panel") && !Get<GameObject>(session, "uiModal").activeSelf && CollaborationSession.CommittedHash == accepted && PartsManager.FindLoadedObjects().Count == 3,
-                    "Escape did not cancel reconnect or retained a partial shared scene/modal.");
+                // The modal refresh runs in LateUpdate, after the connection task can clear busy.
+                await Until(() => !Get<GameObject>(session, "uiModal").activeSelf);
+                Require(!client.IsConnected && !Get<bool>(session, "panel") && CollaborationSession.CommittedHash == accepted && PartsManager.FindLoadedObjects().Count == 3,
+                    "Escape did not cancel reconnect or retained a partial shared scene.");
                 Require(manager.buildPath == joinedSave && File.ReadAllBytes(joinedSave).SequenceEqual(joinedBytes), "Canceled reconnect changed a local file.");
                 relay.Release(); Invoke(session, "OpenPanel", -1); await Click(session, "Reconnect"); await Until(() => client.IsConnected && !Get<bool>(session, "busy"));
                 Require(client.Participant.id == identity && PartsManager.FindLoadedObjects().Count == 4 && !manager.CurrentBuildIsSaved && File.ReadAllBytes(originalSave).SequenceEqual(originalBytes), "Reconnect retry lost identity, latest content or independent saved bytes.");
@@ -125,7 +127,8 @@ namespace ProtobotEditorTools {
                     // Owned helper control ignores this failed participant proxy.
                     outbound.RejectAll = true;
                 }
-                Invoke(session, "Detach"); await Get<Task>(session, "hostShutdown");
+                if (proxyMode) { Invoke(session, "Detach"); await Get<Task>(session, "hostShutdown"); }
+                else await ContinueOfflineChecks(session, manager, editor, relay, seed.password, root);
                 int count = PartsManager.FindLoadedObjects().Count;
                 var hosting = (Task)Invoke(session, "HostAsync"); var canceledHost = Get<CollaborationHost>(session, "host"); Invoke(session, "CancelConnection"); await hosting;
                 Require(!CollaborationSession.IsShared && !Get<bool>(session, "busy") && (canceledHost == null || !canceledHost.IsRunning) && authority.IsRunning && PartsManager.FindLoadedObjects().Count == count,
@@ -135,11 +138,79 @@ namespace ProtobotEditorTools {
                 var recovering = (Task)Invoke(session, "RecoverHostAsync", info); Invoke(session, "CancelConnection"); await recovering;
                 Require(!CollaborationSession.IsShared && !Get<bool>(session, "busy") && PartsManager.FindLoadedObjects().Count == count && File.Exists(Path.Combine(info.directory, "room.sqlite")), "Canceled Resume changed the scene or discarded durable room data.");
                 await (Task)Invoke(session, "RecoverHostAsync", info);
-                Require(CollaborationSession.IsShared && Get<CollaborationClient>(session, "client").Participant.role == "owner" && PartsManager.FindLoadedObjects().Count == 4 && manager.buildPath == "", "Resume retry failed to restore the accepted room with Save As.");
+                Require(CollaborationSession.IsShared && Get<CollaborationClient>(session, "client").Participant.role == "owner" && manager.buildPath == "" &&
+                    PartsManager.FindLoadedObjects().Count == (proxyMode ? 4 : 5), "Resume retry failed to restore the accepted room with Save As.");
                 if (proxyMode) Require(Get<CollaborationClient>(session, "client").NetworkRoute == "direct", "Owned-helper loopback control inherited an outbound proxy.");
                 Invoke(session, "Detach"); await Get<Task>(session, "hostShutdown");
             }
             finally { await authority.StopAsync(); }
+        }
+
+        private static async Task ContinueOfflineChecks(CollaborationSession session, BuildsManager manager, CollaborationClient editor, SlowRelay relay, string password, string root) {
+            foreach (string mode in new[] { "failed", "canceled", "active" }) {
+                string savedPath = Path.Combine(root, $"offline-{mode}.pbb");
+                manager.buildPath = savedPath;
+                Require(await (Task<bool>)Invoke(manager, "SaveAsync", false), "Could not save the accepted build before reconnect.");
+                byte[] savedBytes = File.ReadAllBytes(savedPath);
+                var accepted = PartsManager.FindLoadedObjects().ToDictionary(body => body.GetComponent<SavedObject>().ConnectionId,
+                    body => new Pose(body.transform.position, body.transform.rotation));
+                await Get<CollaborationClient>(session, "client").PrepareReconnectAsync();
+                if (mode == "active") {
+                    var added = new Part { id = "offline-late-catalog-part", catalogId = "CCHL-1x2-5", position = new double[] { 90, 0, 0 } };
+                    Require((await editor.SubmitAsync(editor.CreateTransaction("AddParts", new[] { added }))).accepted, "Could not advance the remote room for the late reconnect check.");
+                }
+                relay.HoldJoin = mode != "failed";
+                if (relay.HoldJoin) relay.Hold();
+                else relay.RejectAdmission = "wrong-password";
+                Invoke(session, "OpenPanel", -1);
+                await Click(session, "Reconnect");
+                if (relay.HoldJoin) await Until(() => relay.Partial.Task.IsCompleted);
+                if (mode == "canceled") {
+                    await Click(session, "Cancel Connection");
+                    relay.Release();
+                }
+                if (mode != "active") await Until(() => !Get<bool>(session, "busy"));
+                string status = Get<string>(session, "status");
+                Require(mode == "active" || (mode == "failed" ? status.Contains("password") : status.StartsWith("Reconnect canceled.")),
+                    "The reconnect did not reach the expected failure or cancellation path.");
+                await Click(session, "Leave");
+                await Click(session, "Confirm Leave");
+                CheckOffline(accepted.Count);
+
+                var position = new Vector3(100, 10, 0);
+                var placement = Object.FindFirstObjectByType<Placement>();
+                var type = PartsManager.GetPartType("CCHL-1x2-5");
+                var generator = type.GetComponent<PartGenerator>();
+                var (first, second) = generator.ReadIdParameters(new[] { "CCHL", "1x2", "5" });
+                generator.param1.value = first; generator.param2.value = second;
+                placement.StartPlacing(new PartPlacementData(generator, type, placement.transform));
+                Require(placement.placing, "Offline catalog placement did not start.");
+                Invoke(placement, "ApplyPose", new Pose(position, Quaternion.identity));
+                Invoke(placement, "Place"); placement.CancelPlacement();
+                Require(PartsManager.FindLoadedObjects().Any(body => Vector3.Distance(body.transform.position, position) < .001f), "Offline catalog placement did not materialize.");
+
+                relay.Release(); relay.HoldJoin = false; relay.RejectAdmission = null;
+                await Get<Task>(session, "hostShutdown");
+                CheckOffline(accepted.Count + 1);
+                Debug.Log($"Continue offline passed after {mode} reconnect: accepted scene retained, local catalog placement worked, and the file association and bytes were preserved.");
+                if (mode == "active") continue;
+
+                Invoke(session, "OpenPanel", 1);
+                Set(session, "password", password);
+                await (Task)Invoke(session, "JoinAsync");
+                Require(CollaborationSession.IsShared && PartsManager.FindLoadedObjects().Count == accepted.Count, "Could not rejoin the disposable room for the next offline check.");
+
+                void CheckOffline(int count) {
+                    var bodies = PartsManager.FindLoadedObjects().ToDictionary(body => body.GetComponent<SavedObject>().ConnectionId);
+                    Require(!CollaborationSession.IsShared && CollaborationSession.CanEdit && !CollaborationSession.BlocksUIInput &&
+                        bodies.Count == count && !bodies.ContainsKey("offline-late-catalog-part") &&
+                        accepted.All(entry => bodies.TryGetValue(entry.Key, out var body) &&
+                            Vector3.Distance(body.transform.position, entry.Value.position) < .001f &&
+                            Quaternion.Angle(body.transform.rotation, entry.Value.rotation) < .05f) &&
+                        manager.buildPath == savedPath && File.ReadAllBytes(savedPath).SequenceEqual(savedBytes),
+                        $"Continuing offline after a {mode} reconnect changed the accepted scene, file, or input state.");
+                }
+            }
         }
 
         private static async Task AdmissionControls(CollaborationSession session, SlowRelay relay, BuildsManager manager, string savedPath, byte[] savedBytes) {
@@ -187,7 +258,7 @@ namespace ProtobotEditorTools {
             public TaskCompletionSource<bool> Partial;
             public int BusyCapabilities, CapabilityRequests, JoinRequests;
             public string RejectAdmission, RetryAfter = "1";
-            public bool HoldCreation, HoldReplacement;
+            public bool HoldCreation, HoldReplacement, HoldJoin;
             public int CreationRequests, ReplacementRequests;
             public string Url { get; }
             public SlowRelay(string upstream) {
@@ -225,7 +296,7 @@ namespace ProtobotEditorTools {
                     using var response = await http.SendAsync(request, stop.Token); var bytes = await response.Content.ReadAsByteArrayAsync();
                     context.Response.StatusCode = (int)response.StatusCode; context.Response.ContentType = "application/json"; context.Response.ContentLength64 = bytes.Length;
                     var held = release;
-                    if (held != null && (HoldCreation && creation || HoldReplacement && replacement) && response.IsSuccessStatusCode) {
+                    if (held != null && (HoldCreation && creation || HoldReplacement && replacement || HoldJoin && join) && response.IsSuccessStatusCode) {
                         Partial.TrySetResult(true);
                         using (stop.Token.Register(() => held.TrySetCanceled())) await held.Task;
                     }

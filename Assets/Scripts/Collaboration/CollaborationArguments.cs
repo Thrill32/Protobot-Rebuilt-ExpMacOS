@@ -10,7 +10,7 @@ namespace Protobot {
     public static class CollaborationArguments {
         private static readonly string[] ValueOptions = { "--collab-profile", "--collab-catalog", "--collab-name", "--collab-join", "--collab-server", "--collab-room", "--collab-transport", "--collab-network-route", "--collab-probe", "--collab-test-results",
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
-            "--edit-refusal-build", "--edit-refusal-helper", "--large-edit-build",
+            "--edit-refusal-build", "--edit-refusal-helper", "--large-edit-build", "--ordinary-edit-build", "--ordinary-edit-asset",
 #endif
         };
         private static readonly Dictionary<string, string> values = Parse();

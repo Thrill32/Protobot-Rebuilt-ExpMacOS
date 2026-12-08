@@ -24,7 +24,7 @@ using Object = UnityEngine.Object;
 
 namespace Protobot {
     public static class CollaborationEditRefusalProbe {
-        public static async Task<(int parts, long revision, string transport)> RunAsync() {
+        public static async Task<(int parts, long revision, string transport)> RunAsync(bool ordinary = false) {
             Require(LocalPreferences.ProfileDirectory != null, "Use a fresh collaboration profile.");
             await Until(() => Time.frameCount >= 20 && PartsManager.partTypes != null, "Main did not start.");
             Require(!CollaborationSession.IsShared, "Run this smoke without an existing connection.");
@@ -35,11 +35,41 @@ namespace Protobot {
             GameObject.Find("Splash Screen")?.SetActive(false);
             SceneBuild.GenerateBuild(SceneBuild.DefaultBuild);
             const string partId = "CCHL-1x2-5";
-            var ids = Enumerable.Range(0, 3).Select(index =>
-                PartsManager.GeneratePart(partId, Vector3.right * (12 * index), Quaternion.identity)
-                    .GetComponent<SavedObject>().ConnectionId).ToArray();
+            string fixture = ordinary ? CollaborationArguments.Get("--ordinary-edit-build") : null;
+            if (fixture != null) {
+                var path = Path.GetFullPath(fixture);
+                var build = BuildsManager.ParsePath(path);
+                Object.FindFirstObjectByType<BuildsManager>().AttemptLoad(build, path);
+                await Until(() => PartsManager.FindLoadedObjects().Count == build.parts.Length, "Main did not load the requested fixture.");
+            }
+            int baseCount = PartsManager.FindLoadedObjects().Count;
+            var ids = fixture == null
+                ? Enumerable.Range(0, 3).Select(index => PartsManager.GeneratePart(partId, Vector3.right * (12 * index), Quaternion.identity)
+                    .GetComponent<SavedObject>().ConnectionId).ToArray()
+                : PartsManager.FindLoadedObjects().Select(body => body.GetComponent<SavedObject>())
+                    .Where(part => part.GetComponent<CustomModel>() == null).Take(3).Select(part => part.ConnectionId).ToArray();
             var catalog = CollaborationScene.Catalog;
             var seed = new Bootstrap { room = "edit-fixture", catalog = catalog, document = CollaborationScene.CaptureDocument(catalog) };
+            if (ordinary && Environment.GetCommandLineArgs().Contains("--ordinary-edit-precision")) {
+                // This exact float-derived coordinate is read one ULP higher by Mono's JSON reader.
+                seed.document.parts.Single(part => part.id == ids[2]).position[0] = 0.43644672632217407;
+            }
+            if (ordinary && CollaborationArguments.Get("--ordinary-edit-asset") is string assetPath) {
+                byte[] bytes = File.ReadAllBytes(assetPath);
+                var asset = await Task.Run(() => GeometryTransfer.Decode(bytes));
+                seed.document.assets = seed.document.assets.Append(asset).ToArray();
+                seed.document.parts = seed.document.parts.Append(new Part {
+                    id = "fixture-large-model", catalogId = CustomModel.PartId, assetHash = asset.hash, version = 1,
+                    position = new double[] { 0, 800, 0 }
+                }).ToArray();
+                Debug.Log($"Seeded disposable room with one {bytes.Length}-byte geometry asset.");
+            }
+            if (ordinary && Environment.GetCommandLineArgs().Contains("--ordinary-edit-at-limit")) {
+                var filler = Enumerable.Range(0, DocumentModel.MaxParts - seed.document.parts.Length).Select(index => new Part {
+                    id = "fixture-filler-" + index, catalogId = partId, version = 1, position = new double[] { index * 8, 1000, 0 }
+                });
+                seed.document.parts = seed.document.parts.Concat(filler).ToArray();
+            }
             var directory = Path.Combine(LocalPreferences.ProfileDirectory, "room-data");
             Require(!Directory.Exists(directory), "Use a fresh profile for the disposable room.");
             string helper = CollaborationArguments.Get("--edit-refusal-helper", CollaborationHost.HelperPath);
@@ -50,7 +80,7 @@ namespace Protobot {
             var errors = authority.StandardError.ReadToEndAsync();
             Task<string> output = null;
             try {
-                await authority.StandardInput.WriteLineAsync(Encoding.UTF8.GetString(LocalJson.Encode(seed)));
+                await authority.StandardInput.WriteLineAsync(await Task.Run(() => Encoding.UTF8.GetString(LocalJson.Encode(seed))));
                 await authority.StandardInput.FlushAsync();
                 var line = authority.StandardOutput.ReadLineAsync();
                 Require(await Task.WhenAny(line, Task.Delay(30000)) == line && await line != null, "Disposable helper did not start.");
@@ -61,19 +91,23 @@ namespace Protobot {
                 Set(session, "endpoint", ready.url);
                 Set(session, "room", seed.room);
                 Set(session, "networkRoute", 1);
-                Set(session, "transport", CollaborationTransport.LongPolling);
+                bool websocket = ordinary && CollaborationArguments.Get("--collab-transport") == "websocket";
+                var transport = websocket ? CollaborationTransport.WebSocket : CollaborationTransport.LongPolling;
+                Set(session, "transport", transport);
                 await (Task)Invoke(session, "JoinAsync");
                 var client = Get<CollaborationClient>(session, "client");
                 Require(client?.IsConnected == true && client.IsDurable, "Main did not join the disposable helper.");
+                if (websocket) await Until(() => client.ActiveTransport == "websocket", "Main did not open its WebSocket.");
                 using var original = Get<HttpClient>(client, "http");
                 var trace = new LatencyHandler();
                 using var delayed = new HttpClient(trace);
                 Set(client, "http", delayed);
-                using var peer = new CollaborationClient(ready.url, seed.room, catalog, CollaborationTransport.LongPolling);
+                using var peer = new CollaborationClient(ready.url, seed.room, catalog, transport);
                 using var originalPeer = Get<HttpClient>(peer, "http");
                 Set(peer, "http", new HttpClient(new LatencyHandler()));
                 await peer.JoinAsync("Independent peer");
-                await Until(() => trace.EventReads > 0, "Main did not switch to the latency fixture.");
+                if (websocket) await Until(() => peer.ActiveTransport == "websocket", "The peer did not open its WebSocket.");
+                else await Until(() => trace.EventReads > 0, "Main did not switch to the latency fixture.");
 
                 var keyboard = Object.FindFirstObjectByType<KeyboardTransformTool>();
                 keyboard.enabled = false; // Keep camera and pointer motion deterministic.
@@ -125,11 +159,62 @@ namespace Protobot {
                     Require(result.accepted, "The independent peer edit was refused.");
                 }
                 Task Settled(long revision) => Until(() => {
-                    if (CollaborationSession.HasPending || !CollaborationSession.CanEdit || peer.Snapshot.revision < revision) return false;
-                    Require(CollaborationSession.CommittedRevision == revision && DocumentModel.Hash(peer.Snapshot) == CollaborationSession.CommittedHash,
+                    if (CollaborationSession.HasPending || !CollaborationSession.CanEdit) return false;
+                    var accepted = peer.CaptureDiagnostics().selectedRoom;
+                    if (accepted.revision < revision) return false;
+                    Require(CollaborationSession.CommittedRevision == revision && accepted.documentHash == CollaborationSession.CommittedHash,
                         "The clients diverged or an edit produced an unexpected revision.");
                     return true;
                 }, "The clients did not settle at revision " + revision);
+
+                if (ordinary) {
+                    int startingParts = seed.document.parts.Length;
+                    bool full = startingParts == DocumentModel.MaxParts;
+                    var stamp = new Vector3(40, 504, 0);
+                    Debug.Log($"Ordinary edits: fixture parts={baseCount}, starting parts={startingParts}, revision={initial}, transport={client.ActiveTransport}.");
+                    Debug.Log($"Negotiated limits: {client.ReservationPartLimit} reserved parts, {client.TransactionMutationLimit} mutations, {client.GeometryAssetByteLimit}-byte assets, mirror={client.SupportsMirror}.");
+                    async Task CheckEdit(string action, Action edit, bool expectAcceptance, Action verifyScene) {
+                        int oldLeases = trace.LeaseReplies, oldCommits = trace.Commits, oldReceipts = trace.ReceiptReads;
+                        long before = CollaborationSession.CommittedRevision;
+                        long expected = before + (expectAcceptance ? 1 : 0);
+                        var timer = Stopwatch.StartNew();
+                        try {
+                            edit();
+                            await Settled(expected);
+                            verifyScene();
+                        }
+                        finally {
+                            timer.Stop();
+                            var observed = peer.Snapshot;
+                            Debug.Log($"{action}: revision={before}->{CollaborationSession.CommittedRevision} (peer={observed.revision}), " +
+                                $"parts={PartsManager.FindLoadedObjects().Count} (peer={observed.parts.Length}), leases={trace.LeaseReplies - oldLeases}, " +
+                                $"commits={trace.Commits - oldCommits}, receipt lookups={trace.ReceiptReads - oldReceipts}, " +
+                                $"UI=\"{Get<string>(session, "status")}\", diagnostic={client.CaptureDiagnostics().code ?? "none"}, elapsed={timer.ElapsedMilliseconds} ms.");
+                        }
+                    }
+                    await CheckEdit("Catalog placement", () => {
+                        if (full) placement.StartPlacing(placementData);
+                        else { Place(stamp); placement.CancelPlacement(); }
+                    }, !full, () => {
+                        Require(PartsManager.FindLoadedObjects().Count == startingParts + (full ? 0 : 1), "Catalog part count differs in Main.");
+                        if (full) Require(!placement.placing && trace.Commits == 0 && Notification() == "This edit would result in 2001 parts. The room limit is 2000.",
+                            "The full room did not refuse placement before sending an edit and explain the part limit.");
+                        else Require(PartsManager.FindLoadedObjects().Any(body => Close(body.transform.position, stamp)), "Main did not materialize the accepted part.");
+                    });
+                    if (full) {
+                        var extra = new Part { id = "fixture-over-limit", catalogId = partId };
+                        var receipt = await peer.SubmitAsync(peer.CreateTransaction("AddParts", new[] { extra }));
+                        Require(!receipt.accepted && receipt.error == "document-limit" && receipt.revision == initial && peer.Snapshot.parts.Length == startingParts,
+                            "The authority did not enforce the same live part limit.");
+                    }
+                    await CheckEdit("G move", () => { Begin(a); Require(Get<bool>(keyboard, "active"), "G did not start."); Preview(moved, Quaternion.identity); Confirm(); },
+                        true, () => Require(Close(a.transform.position, startA + moved), "Main did not apply the accepted pose."));
+                    var ordinaryResult = (peer.Snapshot.parts.Length, CollaborationSession.CommittedRevision, client.ActiveTransport);
+                    await peer.LeaveAsync();
+                    Invoke(session, "Detach");
+                    await Get<Task>(session, "hostShutdown");
+                    return ordinaryResult;
+                }
 
                 trace.HoldCommit = Signal();
                 Begin(a);
@@ -245,6 +330,28 @@ namespace Protobot {
                     GameObject.Find("Pending shared parts") == null &&
                     PartsManager.FindLoadedObjects().Count(body => Close(body.transform.position, reconnectPose)) == 1,
                     "Reconnect did not settle the original placement receipt and clean up its preview.");
+
+                // A second lost reply exercises leaving for offline work while preserving the original membership and receipt ID.
+                using var reconnectedHttp = Get<HttpClient>(client, "http");
+                var offlineTrace = new LatencyHandler { HoldEvents = Signal(), DropReply = true, DropReceiptRead = true };
+                using var offlineHttp = new HttpClient(offlineTrace);
+                Set(client, "http", offlineHttp);
+                await Until(() => offlineTrace.EventReads > 0, "The reconnected client did not switch to the receipt-loss fixture.");
+                string member = client.Participant.id;
+                var offlinePose = reconnectPose + 4 * Vector3.right;
+                Place(offlinePose); placement.CancelPlacement();
+                await Until(() => !client.IsConnected && peer.Snapshot.revision == initial + 9, "The ambiguous edit did not disconnect Main after the peer applied it.");
+                Require(client.PendingCount == 1 && CollaborationSession.CommittedRevision == initial + 8, "Main did not retain an unresolved receipt.");
+                Invoke(session, "Detach");
+                offlineTrace.HoldEvents.TrySetResult(true);
+                await Get<Task>(session, "hostShutdown");
+                Require(!CollaborationSession.IsShared && CollaborationSession.CanEdit && GameObject.Find("Pending shared parts") == null &&
+                    !PartsManager.FindLoadedObjects().Any(body => Close(body.transform.position, offlinePose)), "Continuing offline kept an unaccepted prediction.");
+                await (Task)Invoke(session, "JoinAsync");
+                client = Get<CollaborationClient>(session, "client");
+                Require(client?.Participant.id == member && client.PendingCount == 0 && CollaborationSession.CommittedRevision == initial + 9 &&
+                    client.RecoveryMessages.Contains("Recovered accepted edit at revision " + (initial + 9)) && offlineTrace.Commits == 1,
+                    "Offline editing discarded saved access or replayed the ambiguous operation when rejoining.");
                 var result = (peer.Snapshot.parts.Length, CollaborationSession.CommittedRevision, client.ActiveTransport);
                 await peer.LeaveAsync();
                 Invoke(session, "Detach");
@@ -321,11 +428,16 @@ namespace Protobot {
                     if (DropReceiptRead) throw new HttpRequestException("Fixture interrupted the receipt lookup.");
                 }
                 if (commit) {
-                    LastOperation = WireJson.Decode<Transaction>(await request.Content.ReadAsByteArrayAsync()).operationId;
                     Interlocked.Increment(ref Commits);
+                    try { LastOperation = WireJson.Decode<Transaction>(await request.Content.ReadAsByteArrayAsync()).operationId; }
+                    catch (Exception error) {
+                        Debug.LogWarning("Disposable commit request could not be decoded (" + error.GetType().Name + ").");
+                        throw;
+                    }
                     var hold = HoldCommit;
                     if (hold != null) await hold.Task;
                 }
+                var timer = Stopwatch.StartNew();
                 await Task.Delay(125, cancellation);
                 var response = await base.SendAsync(request, cancellation);
                 await Task.Delay(125, cancellation);
@@ -340,9 +452,13 @@ namespace Protobot {
                         if (hold != null) await hold.Task;
                     }
                     Interlocked.Increment(ref LeaseReplies);
+                    Debug.Log($"Lease HTTP {(int)response.StatusCode}, code={(response.IsSuccessStatusCode ? "none" : LeaseDenial)}, {timer.ElapsedMilliseconds} ms.");
                 }
                 if (commit) {
-                    ReceiptDenial = WireFailure.Code(WireJson.Decode<Receipt>(await response.Content.ReadAsByteArrayAsync()).error);
+                    var body = await response.Content.ReadAsByteArrayAsync();
+                    var receipt = response.IsSuccessStatusCode ? WireJson.Decode<Receipt>(body) : null;
+                    ReceiptDenial = WireFailure.Code(receipt != null ? receipt.error : WireJson.Decode<WireError>(body).error);
+                    Debug.Log($"Commit HTTP {(int)response.StatusCode}, accepted={receipt?.accepted}, revision={receipt?.revision}, code={ReceiptDenial ?? "none"}, {timer.ElapsedMilliseconds} ms.");
                     if (DropReply) {
                         DropReply = false;
                         response.Dispose();

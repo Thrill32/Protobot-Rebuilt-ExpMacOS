@@ -35,7 +35,7 @@ namespace Protobot {
         private Dropdown uiTransport;
         private bool allowEditorProjectReplacement;
         private Dropdown uiHostEditorReplacement, uiCreateEditorReplacement;
-        private Button uiJoinRoom, uiReconnect, uiSave, uiSaveAs, uiLeave, uiCancelConnection;
+        private Button uiJoinRoom, uiReconnect, uiSave, uiSaveAs, uiLeave, uiConfirmLeave, uiCancelConnection;
         private Transform uiRecoveryRows;
         private ScrollRect uiScroll;
         private int uiTab;
@@ -176,7 +176,9 @@ namespace Protobot {
             uiLeaveConfirmation = UIColumn(uiConnected.transform, "Confirm Leave").gameObject;
             uiLeaveWarning = UIText(uiLeaveConfirmation.transform, "Warning", "");
             var leaveActions = UIRow(uiLeaveConfirmation.transform, "Actions");
-            UIButton(leaveActions, "Confirm Leave", "Continue offline", () => { Detach(); uiLeaveConfirmation.SetActive(false); SelectUITab(0); });
+            uiConfirmLeave = UIButton(leaveActions, "Confirm Leave", "Continue offline", () => {
+                Detach(); uiLeaveConfirmation.SetActive(false); ClosePanel();
+            });
             UIButton(leaveActions, "Cancel Leave", "Stay in room", () => uiLeaveConfirmation.SetActive(false));
             uiLeaveConfirmation.SetActive(false);
 
@@ -342,12 +344,18 @@ namespace Protobot {
                 uiSave.interactable = uiSaveAs.interactable = !busy && !fileBusy && client.PendingCount == 0;
                 uiReconnect.gameObject.SetActive(!client.IsConnected && !client.IsMembershipRevoked && !NeedsSceneResynchronization); uiReconnect.interactable = !busy && AdmissionCooldownSeconds == 0;
                 uiReconnect.GetComponentInChildren<Text>().text = host != null && !host.IsRunning ? "Restart host and reconnect" : "Reconnect";
-                uiLeave.interactable = !busy && !fileBusy;
+                bool reconnecting = !reconnectTask.IsCompleted;
+                bool paused = !client.IsConnected || reconnecting;
+                uiLeave.interactable = (!busy || reconnecting) && !fileBusy;
                 uiLeave.GetComponentInChildren<Text>().text = host != null ? "Stop hosting and continue offline..." : "Leave and continue offline...";
-                uiLeaveWarning.text = (host != null ? "This disconnects everyone and stops the hosted room. Recovery data stays on this computer. " : "This ends your membership and its personal undo history. ") + "The last accepted document stays open offline; leaving does not save a local file." + (client.PendingCount > 0 ? " Pending edit outcomes are unresolved. Reconnect first to learn whether they were accepted." : "");
+                bool pendingEdits = client.PendingCount > 0;
+                string leaveEffect = host != null ? "This disconnects everyone and stops the hosted room. Recovery data stays on this computer. " :
+                    pendingEdits && paused ? "Saved room access and pending edit outcomes stay available for a later rejoin. " :
+                    "This ends your membership and its personal undo history. ";
+                uiLeaveWarning.text = leaveEffect + "The last accepted build stays open with its current file association. Leaving does not save it." +
+                    (pendingEdits && !paused ? " Pending edit outcomes are unresolved. Reconnect first to learn whether they were accepted." : "");
                 if (client.IsMembershipRevoked) uiLeaveWarning.text = "Your membership is revoked. Continue offline keeps only the last received accepted build. Any pending edit outcomes are unavailable through this membership; check with the owner before recreating them. This does not save a local file.";
-                // Never abandon an ambiguous submitted edit through the UI.
-                uiLeaveConfirmation.GetComponentsInChildren<Button>().First().interactable = !busy && (client.PendingCount == 0 || client.IsMembershipRevoked);
+                uiConfirmLeave.interactable = uiLeave.interactable && (!pendingEdits || paused);
             }
             string signature = string.Join("|", recoveredRooms.Select(r => r.directory));
             if (signature != recoverySignature) {
