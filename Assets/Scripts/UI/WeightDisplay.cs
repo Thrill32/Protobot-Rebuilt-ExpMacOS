@@ -29,6 +29,6 @@ public class WeightDisplay : MonoBehaviour
     public void UpdateWeightDisplay(float newWeight)
     {
         estimatedWeight = newWeight; // Update the estimated weight variable
-        weightText.text = $"Total Weight: {estimatedWeight:F2} lbs"; // Update the UI text
+        weightText.text = $"Known Part Weight: {estimatedWeight:F2} lbs";
     }
 }

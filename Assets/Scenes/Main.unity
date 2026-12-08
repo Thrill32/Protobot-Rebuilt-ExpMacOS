@@ -1023,7 +1023,6 @@ MonoBehaviour:
   m_Name:
   m_EditorClassIdentifier:
   partsList:
-  weightDisplay: {fileID: 0}
 --- !u!114 &29818442
 MonoBehaviour:
   m_ObjectHideFlags: 0

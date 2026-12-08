@@ -223,6 +223,9 @@ namespace ProtobotEditorTools {
                 dialogs.SaveComplete(saveBeforeLoad);
                 await Until(() => loads == 3);
                 Require(manager.buildPath == targetPath, "Successful save-before-load did not finish the pending load.");
+                await CheckPartsListExport(directory, dialogs);
+                Require(manager.buildPath == targetPath && saves == savesBeforeLoad + 1 && loads == 3,
+                    "Exporting the parts list changed the project's file state.");
                 Require(dialogs.SyncCalls == 0, "File UI called a synchronous panel.");
             }
             finally {
@@ -233,6 +236,38 @@ namespace ProtobotEditorTools {
                 if (hadRecent) LocalPreferences.SetString("recentBuilds", previousRecent);
                 else LocalPreferences.DeleteKey("recentBuilds");
                 Directory.Delete(directory, true);
+            }
+        }
+
+        private static async Task CheckPartsListExport(string directory, DeferredDialogs dialogs) {
+            var output = Object.FindFirstObjectByType<PartListOutput>(FindObjectsInactive.Include);
+            output.CalculatePartsList();
+            var plate = PartsManager.GeneratePart("PLTE-3-3", Vector3.zero, Quaternion.identity);
+            var screw = PartsManager.GeneratePart("SCRW-1/4in", Vector3.one * 10, Quaternion.identity);
+            Object.DestroyImmediate(screw.GetComponent<Parts_List.PartName>());
+            var hidden = PartsManager.GeneratePart("SCRW-Set Screw", Vector3.one * 20, Quaternion.identity);
+            hidden.SetActive(false);
+            var path = Path.Combine(directory, "Parts list.txt");
+            int calls = dialogs.SaveCalls;
+            try {
+                output.SavePartsListToFile();
+                output.SavePartsListToFile();
+                Require(dialogs.SaveCalls == calls + 1 && dialogs.SaveName == "Parts", "Export did not open exactly one Parts List panel.");
+                screw.SetActive(false);
+                dialogs.SaveComplete(path);
+                await Until(() => !(bool)Get(output, "saving"));
+                var report = File.ReadAllText(path);
+                Require(report.Contains("Parts: 2") && report.Contains("Parts without a weight estimate: 1") &&
+                    report.Contains("Screw [SCRW-1/4in] x1") && !report.Contains("Set Screw") && output.GetTotalWeight() > 0,
+                    "Export used a stale list, missed hardware or lost the snapshot while the dialog was open.\n" + report);
+
+                output.SavePartsListToFile();
+                dialogs.SaveComplete(null);
+                await Until(() => !(bool)Get(output, "saving"));
+                Require(File.ReadAllText(path) == report, "Canceled parts-list export changed the earlier file.");
+            }
+            finally {
+                Object.Destroy(plate); Object.Destroy(screw); Object.Destroy(hidden);
             }
         }
 
