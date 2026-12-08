@@ -1,8 +1,4 @@
-﻿using System;
-using System.Collections;
-using System.Collections.Generic;
-using UnityEngine;
-using UnityEngine.UI;
+﻿using UnityEngine;
 using UnityEngine.EventSystems;
 
 namespace Protobot.UI {
@@ -13,21 +9,12 @@ namespace Protobot.UI {
         [SerializeField] private TooltipUI tooltipRef;
         public string text;
 
-        private void Start() {
-            rect = GetComponent<RectTransform>(); // since this is only getting the rect transform of the object this script is attached to
-        }
+        private void Awake() => rect = (RectTransform)transform;
 
-        public void OnPointerEnter(PointerEventData eventData) {
-            tooltipRef.HideToolTip();
-            tooltipRef.ShowTooltip(text, rect, dir);
-        }
+        public void OnPointerEnter(PointerEventData eventData) => tooltipRef?.ShowTooltip(text, rect, dir);
 
-        public void OnPointerExit(PointerEventData eventData) {
-            tooltipRef.HideToolTip();
-        }
+        public void OnPointerExit(PointerEventData eventData) => tooltipRef?.HideToolTip(rect);
 
-        public void OnDisable() {
-            tooltipRef.HideToolTip();
-        }
+        private void OnDisable() => tooltipRef?.HideToolTip(rect);
     }
 }

@@ -16310,7 +16310,6 @@ MonoBehaviour:
   m_Name:
   m_EditorClassIdentifier:
   toolTipText: {fileID: 716588892}
-  showing: 0
   waitDuration: 0.5
 --- !u!114 &750803979
 MonoBehaviour:
